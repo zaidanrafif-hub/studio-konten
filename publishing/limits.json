@@ -1,0 +1,57 @@
+{
+  "_catatan": "Nilai di 'verified' dibaca langsung dari dokumentasi resmi (lihat 'sources', dibaca 25 Nov 2026). Nilai di 'unverified' TIDAK tertulis di halaman itu dan bersifat konservatif; verifikasi sebelum produksi.",
+  "instagram": {
+    "label": "Instagram Reels",
+    "minSeconds": 3,
+    "maxSeconds": 90,
+    "minWidth": 540,
+    "minHeight": 960,
+    "minAspect": 0.5625,
+    "maxAspect": 1.7778,
+    "minFps": 24,
+    "maxFps": 60,
+    "captionMax": 2200,
+    "hashtagsMax": 30,
+    "privacyOptions": ["public"],
+    "dailyPostLimit": 50,
+    "verified": ["minSeconds", "maxSeconds", "minWidth", "minHeight", "minAspect", "maxAspect", "minFps", "maxFps", "dailyPostLimit"],
+    "unverified": ["captionMax", "hashtagsMax", "nama izin instagram_content_publish"],
+    "sources": [
+      "https://developers.facebook.com/docs/video-api/guides/reels-publishing",
+      "https://developers.facebook.com/docs/instagram-platform/instagram-graph-api/content-publishing"
+    ]
+  },
+  "tiktok": {
+    "label": "TikTok",
+    "minSeconds": 1,
+    "maxSeconds": 300,
+    "titleMax": 2200,
+    "hashtagsMax": 30,
+    "privacyOptions": ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CREATOR", "SELF_ONLY"],
+    "rateLimitPerMinute": 6,
+    "unauditedPrivateOnly": true,
+    "verified": ["titleMax", "privacyOptions", "rateLimitPerMinute", "unauditedPrivateOnly"],
+    "unverified": ["maxSeconds (nilai asli berbeda per kreator: creator_info.max_video_post_duration_sec)", "minSeconds", "hashtagsMax", "ukuran chunk FILE_UPLOAD", "nilai status dari status/fetch"],
+    "sources": [
+      "https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post",
+      "https://developers.tiktok.com/docs/en/content-posting-api-get-started"
+    ]
+  },
+  "youtube": {
+    "label": "YouTube Shorts",
+    "minSeconds": 1,
+    "maxSeconds": 180,
+    "minAspect": 0.4,
+    "maxAspect": 1,
+    "titleMax": 100,
+    "descriptionMax": 5000,
+    "tagsMaxChars": 500,
+    "privacyOptions": ["private", "unlisted", "public"],
+    "dailyUploadCalls": 100,
+    "verified": ["dailyUploadCalls (100 panggilan/hari, bucket Video Uploads)", "privacyOptions", "bidang status.containsSyntheticMedia"],
+    "unverified": ["maxSeconds 180 dan rasio persegi/vertikal (aturan Shorts dari instruksi proyek, belum dicek ke dokumentasi)", "titleMax", "descriptionMax", "tagsMaxChars"],
+    "sources": [
+      "https://developers.google.com/youtube/v3/docs/videos/insert"
+    ]
+  }
+}

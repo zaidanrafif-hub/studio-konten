@@ -1,0 +1,52 @@
+// Klien untuk endpoint /api. Di mode demo atau saat kunci belum diisi, jatuh ke agen contoh.
+import { mockAgent } from "./mock-agents.js";
+
+async function post(store, path, body) {
+  const token = await store.accessToken();
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "content-type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  let json = {};
+  try {
+    json = await r.json();
+  } catch {
+    /* bukan JSON */
+  }
+  return { status: r.status, ok: r.ok, json };
+}
+
+export async function callAgent(store, agent, payload) {
+  if (store.mode === "demo") {
+    return { result: await mockAgent(agent, payload), mock: true, reason: "Mode demo: memakai contoh otomatis." };
+  }
+  const res = await post(store, "/api/agent", { agent, ...payload });
+  if (res.ok) return { result: res.json.result, mock: false };
+  if (res.json.code === "NO_AI_KEY") {
+    return { result: await mockAgent(agent, payload), mock: true, reason: "ANTHROPIC_API_KEY belum diisi di Vercel, jadi memakai contoh otomatis." };
+  }
+  if (res.status === 404) {
+    return { result: await mockAgent(agent, payload), mock: true, reason: "Endpoint /api belum aktif (jalankan lewat Vercel atau `vercel dev`), jadi memakai contoh otomatis." };
+  }
+  throw new Error(res.json.error || `Agen gagal (${res.status}).`);
+}
+
+// Kembalikan { unavailable: "alasan" } bila fiturnya belum bisa dipakai, supaya UI menjelaskan, bukan error.
+export async function callVisuals(store, scenes) {
+  if (store.mode === "demo") return { unavailable: "Pencarian video stok butuh Supabase dan PEXELS_API_KEY di Vercel." };
+  const res = await post(store, "/api/visuals", { scenes });
+  if (res.ok) return { clips: res.json.clips };
+  if (res.json.code === "NO_PEXELS_KEY") return { unavailable: "PEXELS_API_KEY belum diisi di Vercel." };
+  if (res.status === 404) return { unavailable: "Endpoint /api belum aktif (jalankan lewat Vercel)." };
+  throw new Error(res.json.error || `Pencarian visual gagal (${res.status}).`);
+}
+
+export async function callVoice(store, payload) {
+  if (store.mode === "demo") return { unavailable: "Suara butuh Supabase dan ELEVENLABS_API_KEY di Vercel." };
+  const res = await post(store, "/api/voice", payload);
+  if (res.ok) return { voice: res.json };
+  if (res.json.code === "NO_VOICE_KEY") return { unavailable: "ELEVENLABS_API_KEY belum diisi di Vercel." };
+  if (res.status === 404) return { unavailable: "Endpoint /api belum aktif (jalankan lewat Vercel)." };
+  throw new Error(res.json.error || `Pembuatan suara gagal (${res.status}).`);
+}
