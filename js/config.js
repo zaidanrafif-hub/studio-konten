@@ -10,5 +10,5 @@
 // Selama dua nilai ini kosong, aplikasi berjalan dalam MODE DEMO
 // (data tersimpan di browser saja, tanpa login dan tanpa upload file).
 
-export const SUPABASE_URL = "";
-export const SUPABASE_ANON_KEY = "";
+export const SUPABASE_URL = "https://blyrlxgucsfypjscmotc.supabase.co";
+export const SUPABASE_ANON_KEY = "sb_publishable_iFA2aVw8KOqBg8qPumrL-w_MF0kJb21";
