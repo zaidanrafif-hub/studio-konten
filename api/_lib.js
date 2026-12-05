@@ -1,4 +1,4 @@
-// Fungsi bersama untuk semua endpoint /api. File berawalan "_" tidak menjadi endpoint.
+git status// Fungsi bersama untuk semua endpoint /api. File berawalan "_" tidak menjadi endpoint.
 // Semua kunci rahasia dibaca dari Environment Variables Vercel, tidak pernah dikirim ke browser.
 
 const SB_URL = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
@@ -63,14 +63,68 @@ async function logRun(token, row) {
   }
 }
 
-// ---- Anthropic ----------------------------------------------------------------
-async function claude({ system, user, tools, maxTokens = 4000 }) {
-  const key = process.env.ANTHROPIC_API_KEY;
-  if (!key) {
-    const e = new Error("ANTHROPIC_API_KEY belum diisi di Vercel.");
-    e.code = "NO_AI_KEY";
-    throw e;
+// ---- Pilihan penyedia AI --------------------------------------------------------
+// AI_PROVIDER=gemini atau anthropic memaksa pilihan. Jika kosong: pakai Anthropic bila
+// ANTHROPIC_API_KEY ada; kalau tidak, pakai Gemini bila GEMINI_API_KEY ada.
+function pickProvider() {
+  const forced = String(process.env.AI_PROVIDER || "").toLowerCase();
+  if (forced === "gemini" || forced === "anthropic") return forced;
+  if (process.env.ANTHROPIC_API_KEY) return "anthropic";
+  if (process.env.GEMINI_API_KEY) return "gemini";
+  return "anthropic";
+}
+
+function noKey(msg) {
+  const e = new Error(msg);
+  e.code = "NO_AI_KEY";
+  return e;
+}
+
+function claude(opts) {
+  return pickProvider() === "gemini" ? gemini(opts) : anthropic(opts);
+}
+
+// ---- Gemini (tier gratis Google AI Studio) ---------------------------------------
+async function gemini({ system, user, tools, maxTokens = 4000 }) {
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw noKey("GEMINI_API_KEY belum diisi di Vercel.");
+  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const body = {
+    systemInstruction: { parts: [{ text: system }] },
+    contents: [{ role: "user", parts: [{ text: user }] }],
+    // Ruang ekstra: model yang "berpikir" memakai sebagian jatah token sebelum menjawab.
+    generationConfig: { maxOutputTokens: maxTokens * 2 },
+  };
+  // Pencarian Google tidak bisa digabung dengan mode JSON, jadi JSON hanya diminta bila tanpa alat.
+  if (tools?.length) body.tools = [{ google_search: {} }];
+  else body.generationConfig.responseMimeType = "application/json";
+
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify(body),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const hint = r.status === 429 ? " Kuota gratis Gemini habis untuk sementara. Tunggu beberapa menit atau besok." : "";
+    throw new Error((j?.error?.message || `Gemini menjawab dengan status ${r.status}.`) + hint);
   }
+  const cand = j.candidates?.[0];
+  const text = (cand?.content?.parts || []).filter((p) => typeof p.text === "string").map((p) => p.text).join("\n");
+  if (!text) throw new Error(`Gemini tidak mengirim jawaban${cand?.finishReason ? ` (${cand.finishReason})` : j.promptFeedback?.blockReason ? ` (${j.promptFeedback.blockReason})` : ""}. Coba jalankan lagi.`);
+  // Sumber dari pencarian Google. Tautannya adalah tautan pengalihan Google; judulnya nama situs.
+  const found = new Map();
+  for (const c of cand?.groundingMetadata?.groundingChunks || []) {
+    if (c.web?.uri) found.set(c.web.uri, c.web.title || c.web.uri);
+  }
+  const u = j.usageMetadata || {};
+  return { text, found, usage: { input_tokens: u.promptTokenCount || 0, output_tokens: u.candidatesTokenCount || 0 } };
+}
+
+// ---- Anthropic ----------------------------------------------------------------
+async function anthropic({ system, user, tools, maxTokens = 4000 }) {
+  const key = process.env.ANTHROPIC_API_KEY;
+  if (!key) throw noKey("Belum ada kunci AI. Isi GEMINI_API_KEY (gratis) atau ANTHROPIC_API_KEY di Vercel.");
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "content-type": "application/json", "x-api-key": key, "anthropic-version": "2023-06-01" },
