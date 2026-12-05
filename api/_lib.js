@@ -1,4 +1,4 @@
-git status// Fungsi bersama untuk semua endpoint /api. File berawalan "_" tidak menjadi endpoint.
+// Fungsi bersama untuk semua endpoint /api. File berawalan "_" tidak menjadi endpoint.
 // Semua kunci rahasia dibaca dari Environment Variables Vercel, tidak pernah dikirim ke browser.
 
 const SB_URL = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
