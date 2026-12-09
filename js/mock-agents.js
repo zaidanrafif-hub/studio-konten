@@ -1,6 +1,7 @@
 // Agen "contoh" yang berjalan di browser tanpa AI. Dipakai saat mode demo atau saat kunci AI belum diisi,
 // supaya seluruh alur Studio bisa dicoba. Hasilnya TEMPLATE, bukan hasil riset atau tulisan AI.
 import { addDays, todayStr } from "./model.js";
+import { autoScenes } from "./anim-scenes.js";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const topicOf = (b) => (b?.prompt || "").replace(/^(buatkan|buat)\s+(sebuah\s+)?(video|konten)\s+(tentang\s+)?/i, "").replace(/[.?!]+$/, "").trim() || "topik yang sedang ramai dibicarakan";
@@ -102,6 +103,25 @@ export async function mockAgent(agent, c) {
         stockQuery: queries[i % queries.length],
         onScreenText: "",
       })),
+    };
+  }
+
+  if (agent === "animscenes") {
+    return { scenes: autoScenes(c.script, { title: cut(topicOf(c.brief), 48) }) };
+  }
+
+  if (agent === "quick") {
+    const sc = await mockAgent("script", c);
+    const cap = await mockAgent("caption", c);
+    return {
+      title: sc.title,
+      hook: c.hook?.text || sc.script.split(/(?<=[.!?])\s/)[0],
+      script: sc.script,
+      claims: sc.claims,
+      scenes: autoScenes(sc.script, { title: cut(topicOf(c.brief), 48) }),
+      caption: cap.caption,
+      description: cap.description,
+      hashtags: cap.hashtags,
     };
   }
 

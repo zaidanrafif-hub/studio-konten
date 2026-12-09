@@ -1,9 +1,10 @@
 # Studio Konten + AI Media Studio
 
-Satu aplikasi untuk seluruh perjalanan sebuah video: ide, riset, hook, naskah, storyboard, visual, suara, render, caption, jadwal, publikasi, sampai catatan performa.
+Satu aplikasi untuk seluruh perjalanan sebuah video: ide, hook, naskah, adegan, animasi karakter yang bisa diunduh, caption, jadwal, publikasi, sampai catatan performa.
 
 - **Papan, daftar, kalender**: mengelola semua konten dan jadwal upload.
-- **Studio AI**: 11 langkah dengan agen AI. Tombol "Jalankan semua langkah" menjalankan urutan utama, lalu visual, suara, dan caption berjalan **paralel**.
+- **Studio AI**: langkah Brief, Riset (opsional), Hook, Naskah, Adegan, Animasi dan unduh, Caption, Publikasi, Performa. Tombol "Buat naskah, adegan, dan caption sekaligus" memakai **satu** panggilan AI.
+- **Video animasi karakter** dibuat langsung di browser (`js/anim.js`): tanpa worker, tanpa ffmpeg, tanpa stok video. Hasilnya MP4 atau WebM yang bisa diunduh.
 - Stack: HTML/JS tanpa build, **Vercel** (hosting + fungsi `/api`), **Supabase** (login, database, file), **GitHub** (kode), **VS Code**.
 
 ## Apa yang nyata dan apa yang belum
@@ -11,11 +12,13 @@ Satu aplikasi untuk seluruh perjalanan sebuah video: ide, riset, hook, naskah, s
 | Bagian | Status |
 |---|---|
 | Papan, daftar, kalender, mode demo | Diuji di browser (alur lengkap) |
-| Render video 1080×1920 (adegan + suara + subtitle + musik) | Diuji dengan ffmpeg memakai klip dan suara buatan |
+| Video animasi karakter 1080×1920 (adegan, subtitle, suara, musik, ekspor) | Diuji di Chromium: pratinjau, ekspor dengan suara, dan unduh. Hasil di Chrome/Edge Windows bisa berbeda kodek |
+| Render video klip stok (worker ffmpeg, jalur lama) | Diuji dengan ffmpeg memakai klip dan suara buatan. Tidak lagi dipakai alur utama |
 | Endpoint `/api` (login, batas harian, penyaringan sumber, Pexels, ElevenLabs) | Diuji dengan layanan palsu. **Belum pernah memanggil Anthropic, Pexels, ElevenLabs, atau Supabase yang asli** karena tempat saya membuatnya tidak punya akses internet bebas |
 | Login, RLS, upload file ke Supabase | Ditulis mengikuti dokumentasi, belum diuji pada proyek Supabase sungguhan |
 | Posting otomatis Instagram/TikTok | **Belum ada.** Lihat "Tahap berikutnya" |
-| Generator video AI (Veo, Runway, Kling) | Belum terhubung. Tempel URL klip hasilnya di langkah Visual |
+| Generator video AI (Veo, Runway, Kling) | Belum terhubung |
+| Agen AI (Gemini atau Anthropic) | Belum pernah dipanggil ke layanan asli dari sini. Kuota gratis Gemini cepat habis |
 
 Kemungkinan ada penyesuaian kecil saat pertama kali dijalankan dengan kunci asli. Itu normal; kirim pesan error-nya dan mudah diperbaiki.
 
@@ -25,7 +28,9 @@ Kemungkinan ada penyesuaian kecil saat pertama kali dijalankan dengan kunci asli
 index.html            halaman utama
 css/style.css
 js/app.js             papan, daftar, kalender, login
-js/studio.js          ruang kerja Studio AI (11 langkah, autopilot)
+js/studio.js          ruang kerja Studio AI (langkah, pemutar, ekspor)
+js/anim.js            mesin animasi karakter di canvas + perekam video
+js/anim-scenes.js     data adegan, pembuat adegan otomatis tanpa AI, waktu subtitle
 js/agents.js          klien /api (jatuh ke agen contoh bila kunci belum ada)
 js/mock-agents.js     agen contoh tanpa AI (mode demo)
 js/store.js           data: localStorage (demo) atau Supabase
@@ -101,7 +106,9 @@ Nanti worker bisa dipindah ke server kecil (VPS, Railway, Fly.io) agar jalan ter
 1. Tulis perintah di kolom kuning, mis. *"Buatkan video tentang bagaimana kecerdasan buatan akan mengubah dunia pendidikan dalam 10 tahun ke depan"*, lalu **Buat dengan AI**. Kosongkan kolom untuk meminta agen mencari topik sendiri.
 2. Klik **Jalankan semua langkah**, atau jalankan satu per satu. Di tiap langkah kamu bisa memberi instruksi tambahan ("lebih santai", "durasi lebih pendek") lalu **Ulangi**.
 3. Pilih ide dan hook favorit, sunting naskah, ganti klip dengan URL sendiri bila perlu.
-4. Antrekan render, unduh MP4, unggah, lalu tandai **sudah diunggah**. Papan dan kalender ikut terbarui.
+4. Di **Animasi dan unduh**: pratinjau, pilih gaya, tambahkan suara narasi dan musik (opsional), lalu **Ekspor video** dan **Unduh**. Unggah ke Instagram atau TikTok, lalu tandai **sudah diunggah**.
+
+Tanpa kunci AI, semua langkah tetap jalan: adegan dibuat otomatis dari kata kunci naskah ("Buat otomatis tanpa AI"), dan video tetap bisa diekspor.
 5. Catat metrik di langkah Performa; agen membaca polanya untuk video berikutnya.
 
 ## Prinsip yang dipegang
@@ -117,13 +124,16 @@ Nanti worker bisa dipindah ke server kecil (VPS, Railway, Fly.io) agar jalan ter
 - Paket gratis Supabase: 50 MB per file; video 60 detik hasil render biasanya 15-25 MB.
 - Posisi kartu dalam satu kolom papan diurutkan menurut tanggal upload, bukan manual.
 - Klip stok Pexels gratis dipakai dengan atribusi yang disarankan (nama pembuat tersimpan di Studio).
-- Teks di layar (`onScreenText`) tersimpan di storyboard tetapi belum digambar ke video; subtitle sudah.
+- Ekspor memakai perekaman layar secara real-time, jadi durasi ekspor sama dengan panjang video. Jangan pindah tab selama ekspor.
+- Chrome dan Edge terbaru di komputer dapat merekam MP4. Browser lain mungkin hanya WebM.
+- Karakter adalah satu tokoh orisinal. Gaya gerak sederhana dibanding animasi 3D penuh.
+- Pemutar dan ekspor butuh browser modern; di perangkat lemah, ekspor bisa lebih lama.
 
 ## Tahap berikutnya
 
 1. **Posting otomatis.** Instagram Reels lewat Instagram Graph API butuh akun bisnis/kreator, aplikasi Meta, token, dan URL video publik. TikTok lewat Content Posting API butuh aplikasi developer yang lolos audit (sebelum itu, hanya bisa mengunggah sebagai draf/privat). Rancangan: tabel `publish_jobs`, tombol "Jadwalkan", dan fungsi terjadwal yang mengirim pada waktunya.
 2. **Generator video/gambar AI** sebagai sumber visual (adaptor di `api/visuals.js`).
-3. **Subtitle per kata** dan teks layar bergaya (butuh font tertanam di worker).
+3. **Subtitle per kata** dan teks layar bergaya, serta karakter tambahan.
 4. **Profil merek**: suara, nada, audiens, dan gaya visual yang dipakai ulang semua agen.
 5. **Perencana seri konten** dan pengujian A/B hook memakai data performa.
 6. **Impor metrik otomatis** dari API platform, bukan ketik manual.

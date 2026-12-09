@@ -1,20 +1,25 @@
-// AI Media Studio: ruang kerja satu proyek, dari brief sampai performa.
-// Semua hasil agen disimpan di item.pipeline (kolom JSON "pipeline" di tabel contents).
-import { callAgent, callVisuals, callVoice } from "./agents.js";
+// AI Media Studio: ruang kerja satu proyek, dari brief sampai video animasi karakter yang bisa diunduh.
+// Semua hasil disimpan di item.pipeline (kolom JSON "pipeline" di tabel contents).
+// Video dibuat dan diekspor di browser (js/anim.js): tanpa worker, tanpa ffmpeg, tanpa stok video.
+import { callAgent } from "./agents.js";
 import { initPublishing, publishingHTML, onPublishOpened } from "./publishing.js";
-import { esc, platformOf, PLATFORMS, STAGES, todayStr, parseDate, toStr, fmtShort, stageIndex, blankItem } from "./model.js";
+import { esc, platformOf, PLATFORMS, STAGES, todayStr, fmtShort, stageIndex, blankItem, MAX_FILE_MB, formatBytes } from "./model.js";
+import { VOCAB, WPS, sanitizeScene, sanitizeScenes, autoScenes, wordCount, buildSrt, buildPlainSubtitle } from "./anim-scenes.js";
+import { Player, exportVideo, canExport, pickMime, audioDuration, makeTimeline, preloadFonts } from "./anim.js";
 
-const WPS = 2.4;
+const subtitleFiles = (p, voiceDur) => {
+  const scenes = sanitizeScenes(p.scenes || []);
+  const tl = makeTimeline(scenes, voiceDur || 0);
+  return { srt: buildSrt(tl), plain: buildPlainSubtitle(scenes) };
+};
 
 export const STEPS = [
   { id: "brief", label: "Brief" },
-  { id: "research", label: "Riset dan ide" },
+  { id: "research", label: "Riset (opsional)" },
   { id: "hooks", label: "Hook" },
   { id: "script", label: "Naskah" },
-  { id: "storyboard", label: "Storyboard" },
-  { id: "visuals", label: "Visual" },
-  { id: "voice", label: "Suara" },
-  { id: "render", label: "Render video" },
+  { id: "scenes", label: "Adegan" },
+  { id: "animate", label: "Animasi dan unduh" },
   { id: "caption", label: "Caption dan jadwal" },
   { id: "publish", label: "Publikasi" },
   { id: "analytics", label: "Performa" },
@@ -25,10 +30,8 @@ const stepDone = (p, id) => ({
   research: () => Boolean(p.research),
   hooks: () => Boolean(p.hooks?.list?.length),
   script: () => Boolean(p.script?.text),
-  storyboard: () => Boolean(p.scenes?.length),
-  visuals: () => Boolean(p.scenes?.some((s) => s.clip)),
-  voice: () => Boolean(p.voice?.path),
-  render: () => p.render?.status === "done",
+  scenes: () => Boolean(p.scenes?.length),
+  animate: () => p.render?.status === "done" || Boolean(p.anim?.exported),
   caption: () => Boolean(p.pack),
   publish: () => Boolean(p.published && Object.keys(p.published).length),
   analytics: () => Boolean(p.metrics?.length),
@@ -36,18 +39,18 @@ const stepDone = (p, id) => ({
 
 const ideaOf = (p) => p.research?.ideas?.[p.ideaPick ?? 0];
 const hookOf = (p) => p.hooks?.list?.[p.hookPick ?? p.hooks?.best ?? 0];
-const wordCount = (s) => String(s || "").trim().split(/\s+/).filter(Boolean).length;
 
 const S = {
   id: null,
   step: "brief",
   running: new Set(),
   errors: {},
-  notes: {}, // pesan non-error per langkah (mis. "dilewati")
+  notes: {}, // pesan non-error per langkah
   instr: {},
   auto: null,
-  urls: {}, // url bertanda tangan: voice, video
-  poll: null,
+  urls: {}, // url bertanda tangan untuk video tersimpan
+  // Keadaan animasi (tidak disimpan ke database): pemutar, berkas suara/musik, hasil ekspor.
+  anim: { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false },
 };
 
 let ctx; // diisi oleh initStudio
@@ -61,6 +64,10 @@ export function initStudio(c) {
   v.addEventListener("input", (e) => {
     const t = e.target.closest("[data-instr]");
     if (t) S.instr[t.dataset.instr] = t.value;
+    if (e.target.matches("[data-anim-seek]") && S.anim.player?.tl) {
+      S.anim.player.pause();
+      S.anim.player.seek((Number(e.target.value) / 1000) * S.anim.player.tl.duration);
+    }
   });
   v.addEventListener("submit", (e) => {
     const f = e.target.closest("[data-metric-form]");
@@ -68,6 +75,11 @@ export function initStudio(c) {
     e.preventDefault();
     addMetric(new FormData(f));
   });
+  // Tampilan dibangun ulang sebagai HTML; pasang pemutar ke kanvas baru setiap kali ia muncul.
+  new MutationObserver(() => {
+    const cv = ctx.view.querySelector("#anim-canvas");
+    if (cv !== S.anim.canvas) mountAnim(cv);
+  }).observe(v, { childList: true, subtree: true });
   initPublishing({
     view: v,
     get store() {
@@ -85,6 +97,7 @@ export function initStudio(c) {
 export function openStudio(id, step) {
   const it = ctx.byId(id);
   if (!it) return;
+  if (S.id !== id) resetAnim();
   S.id = id;
   S.step = step || (stepDone(it.pipeline, "brief") ? firstOpenStep(it.pipeline) : "brief");
   S.urls = {};
@@ -93,7 +106,6 @@ export function openStudio(id, step) {
   ctx.state.view = "studio";
   ctx.state.studioId = id;
   ctx.render();
-  ensurePoll();
   window.scrollTo({ top: 0 });
 }
 
@@ -120,12 +132,29 @@ function repaint() {
   const y = window.scrollY;
   ctx.render();
   window.scrollTo({ top: y });
-  ensurePoll();
 }
 
 // ---------------------------------------------------------------------------
 // Menjalankan langkah
 // ---------------------------------------------------------------------------
+const cut = (s, n) => (String(s).length <= n ? String(s) : String(s).slice(0, n).replace(/\s+\S*$/, ""));
+// Judul pendek untuk pita di adegan pertama: buang awalan perintah seperti "Buatkan video tentang".
+const ribbonTitle = (s) => cut(String(s || "").replace(/^(buatkan|buat)\s+(sebuah\s+)?(video|konten)\s+(tentang\s+)?/i, "").replace(/[.?!]+$/, "").trim(), 40);
+
+// Pastikan adegan dari AI valid dan tidak mengubah naskah; kalau tidak, pecah otomatis.
+function fixScenes(list, script, title) {
+  let scenes = sanitizeScenes(list);
+  const have = scenes.reduce((a, s) => a + wordCount(s.narration), 0);
+  const want = wordCount(script);
+  let fallback = false;
+  if (!scenes.length || Math.abs(have - want) > want * 0.25) {
+    scenes = autoScenes(script, { title: ribbonTitle(title) });
+    fallback = true;
+  }
+  if (scenes[0] && !scenes[0].title && title) scenes[0].title = ribbonTitle(title);
+  return { scenes, fallback };
+}
+
 async function runStep(step, instruction = "") {
   const it = item();
   const p = it.pipeline;
@@ -148,37 +177,37 @@ async function runStep(step, instruction = "") {
       const text = String(r.result.script || "").trim();
       p.script = { title: r.result.title || "", text, claims: r.result.claims || [], mock: r.mock, reason: r.reason };
       await persist({ script: text, ...(r.result.title ? { title: r.result.title.slice(0, 200) } : {}) });
-    } else if (step === "storyboard") {
-      if (!p.script?.text) throw new Error("Tulis naskah dulu.");
-      const r = await callAgent(ctx.store, "storyboard", { ...base, script: p.script.text });
-      p.scenes = (r.result.scenes || []).map((s, i) => ({ ...s, n: i + 1 }));
-      p.scenesMock = r.mock;
-    } else if (step === "visuals") {
-      if (!p.scenes?.length) throw new Error("Buat storyboard dulu.");
-      const todo = p.scenes.filter((s) => !s.manual);
-      const r = await callVisuals(ctx.store, todo.map((s) => ({ n: s.n, query: s.stockQuery, seconds: s.seconds })));
-      if (r.unavailable) {
-        S.notes[step] = r.unavailable + " Kamu tetap bisa menempel URL klip sendiri di tiap adegan.";
-        return { skipped: r.unavailable };
+    } else if (step === "scenes") {
+      if (!p.script?.text?.trim()) throw new Error("Tulis naskah dulu.");
+      const r = await callAgent(ctx.store, "animscenes", { ...base, script: p.script.text });
+      const f = fixScenes(r.result.scenes, p.script.text, it.title);
+      p.scenes = f.scenes;
+      p.scenesMock = Boolean(r.mock);
+      if (f.fallback && !r.mock) S.notes[step] = "Jawaban AI tidak cocok dengan naskahmu, jadi adegan dipecah otomatis dari kata kunci.";
+    } else if (step === "quick") {
+      // Satu panggilan AI: naskah, hook, adegan animasi, dan caption sekaligus (hemat kuota).
+      const r = await callAgent(ctx.store, "quick", { ...base, idea: ideaOf(p), hook: hookOf(p), research: p.research });
+      const o = r.result || {};
+      const text = String(o.script || "").trim();
+      if (!text) throw new Error("AI tidak menghasilkan naskah. Coba jalankan lagi.");
+      p.script = { title: o.title || "", text, claims: o.claims || [], mock: r.mock, reason: r.reason };
+      if (!p.hooks) {
+        p.hooks = { list: [{ type: "hook", text: o.hook || text.split(/(?<=[.!?])\s/)[0], score: 8, reason: "Dibuat bersama naskah." }], best: 0, mock: r.mock, reason: r.reason };
+        p.hookPick = 0;
       }
-      for (const c of r.clips) {
-        const sc = p.scenes.find((s) => s.n === c.n);
-        if (!sc) continue;
-        if (c.error) {
-          sc.clipError = c.error;
-          continue;
-        }
-        Object.assign(sc, { clip: c.url, clipThumb: c.thumb, credit: c.credit, page: c.page, clipError: "" });
-      }
-    } else if (step === "voice") {
-      if (!p.script?.text) throw new Error("Tulis naskah dulu.");
-      const r = await callVoice(ctx.store, { contentId: it.id, text: p.script.text, voiceId: p.voice?.voiceId || undefined });
-      if (r.unavailable) {
-        S.notes[step] = r.unavailable;
-        return { skipped: r.unavailable };
-      }
-      p.voice = { ...p.voice, path: r.voice.path, size: r.voice.size, at: new Date().toISOString() };
-      delete S.urls.voice;
+      const f = fixScenes(o.scenes, text, o.title || it.title);
+      p.scenes = f.scenes;
+      p.scenesMock = Boolean(r.mock);
+      p.pack = {
+        caption: String(o.caption || ""),
+        description: String(o.description || ""),
+        hashtags: (Array.isArray(o.hashtags) ? o.hashtags : []).map((h) => String(h).replace(/^#/, "")).filter(Boolean),
+        bestTimes: [],
+        note: "Saran jam tayang belum dibuat. Jalankan langkah Caption dan jadwal bila perlu.",
+        mock: r.mock,
+        reason: r.reason,
+      };
+      await persist({ script: text, caption: packText(p.pack), ...(o.title ? { title: String(o.title).slice(0, 200) } : {}) });
     } else if (step === "caption") {
       const r = await callAgent(ctx.store, "caption", { ...base, idea: ideaOf(p), script: p.script?.text || "" });
       p.pack = { ...r.result, mock: r.mock, reason: r.reason };
@@ -200,7 +229,7 @@ async function runStep(step, instruction = "") {
 
 const packText = (k) => `${k.caption || ""}\n\n${(k.hashtags || []).map((h) => "#" + h.replace(/^#/, "")).join(" ")}`.trim();
 
-// Autopilot: urutan utama berjalan satu per satu, lalu visual, suara, dan caption berjalan paralel.
+// "Buat semuanya": tanpa naskah -> satu panggilan AI untuk semuanya. Sudah ada naskah -> adegan dan caption saja.
 async function autopilot() {
   const it = item();
   const p = it.pipeline;
@@ -208,25 +237,24 @@ async function autopilot() {
   if (!p.brief) p.brief = { durationSec: 45, style: "edukasi" };
   S.auto = true;
   repaint();
-  const skipped = [];
   try {
-    const serial = [["research", !p.research], ["hooks", !p.hooks], ["script", !p.script?.text], ["storyboard", !p.scenes?.length]];
-    for (const [id, need] of serial) {
-      if (!need) continue;
-      S.step = id;
-      const r = await runStep(id);
+    if (!p.script?.text?.trim()) {
+      S.step = "script";
+      const r = await runStep("quick");
       if (r.error) throw r.error;
+    } else {
+      if (!p.scenes?.length) {
+        S.step = "scenes";
+        const r = await runStep("scenes");
+        if (r.error) throw r.error;
+      }
+      if (!p.pack) {
+        const r = await runStep("caption");
+        if (r.error) throw r.error;
+      }
     }
-    const parallel = [
-      ["visuals", !p.scenes.some((s) => s.clip)],
-      ["voice", !p.voice?.path],
-      ["caption", !p.pack],
-    ].filter(([, need]) => need);
-    const results = await Promise.all(parallel.map(([id]) => runStep(id).then((r) => [id, r])));
-    for (const [id, r] of results) if (r.skipped) skipped.push(STEPS.find((s) => s.id === id).label);
-    S.step = "render";
-    if (ctx.store.mode !== "demo" && p.render?.status !== "done" && !["queued", "running"].includes(p.render?.status)) await queueRender();
-    ctx.toast(skipped.length ? `Selesai. Dilewati: ${skipped.join(", ")}.` : "Semua langkah selesai.");
+    S.step = "animate";
+    ctx.toast("Naskah dan adegan siap. Lihat pratinjau, lalu klik Ekspor video.");
   } catch (err) {
     ctx.toast(ctx.errMsg(err), "error");
   } finally {
@@ -236,68 +264,130 @@ async function autopilot() {
 }
 
 // ---------------------------------------------------------------------------
-// Render
+// Animasi: pemutar pratinjau dan ekspor
 // ---------------------------------------------------------------------------
-function renderSpec(p) {
-  return {
-    voice: p.voice?.path || null,
-    music: p.renderOpts?.music || null,
-    musicVolume: Number(p.renderOpts?.volume ?? 0.12),
-    scenes: p.scenes.map((s) => ({ seconds: s.seconds, clip: s.clip || null, text: s.narration, onScreen: s.onScreenText || "" })),
-  };
+function resetAnim() {
+  const A = S.anim;
+  A.player?.destroy();
+  for (const u of [A.voiceUrl, A.musicUrl, A.result?.url]) if (u) URL.revokeObjectURL(u);
+  Object.assign(A, { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false });
 }
 
-async function queueRender() {
+const animOpts = (p) => ({ style: p.anim?.style || "flat", musicVol: Number(p.anim?.musicVol ?? 0.15) });
+
+function mountAnim(cv) {
+  const A = S.anim;
+  const t = A.player?.t || 0;
+  A.player?.destroy();
+  A.player = null;
+  A.canvas = cv || null;
+  if (!cv) return;
+  A.player = new Player(cv);
+  A.player.onTick = tick;
+  rebuildAnim(t);
+}
+
+function rebuildAnim(keepT = 0) {
+  const A = S.anim;
   const it = item();
-  const p = it.pipeline;
-  if (!p.scenes?.length) throw new Error("Buat storyboard dulu.");
-  S.running.add("render");
-  repaint();
-  try {
-    const job = await ctx.store.createRenderJob(it.id, renderSpec(p));
-    p.render = { jobId: job.id, status: "queued" };
-    delete S.urls.video;
-    await persist();
-    ctx.toast("Masuk antrean render");
-  } catch (err) {
-    S.errors.render = ctx.errMsg(err);
-  } finally {
-    S.running.delete("render");
-    repaint();
+  if (!A.player || !it) return;
+  const scenes = sanitizeScenes(it.pipeline.scenes || []);
+  if (!scenes.length) return;
+  A.tl = makeTimeline(scenes, A.voiceDur || 0);
+  const o = animOpts(it.pipeline);
+  A.player.setup(A.tl, o.style, A.voiceUrl, A.musicUrl, o.musicVol);
+  if (keepT) A.player.seek(Math.min(keepT, A.tl.duration - 0.01));
+  preloadFonts().then(() => A.player?.draw());
+}
+
+const mmss = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+function tick(t, playing) {
+  const A = S.anim;
+  const dur = A.tl?.duration || 0;
+  const seek = ctx.view.querySelector("#anim-seek");
+  const time = ctx.view.querySelector("#anim-time");
+  const play = ctx.view.querySelector("#anim-play");
+  if (seek && document.activeElement !== seek) seek.value = dur ? String(Math.round((t / dur) * 1000)) : "0";
+  if (time && time.dataset.v !== mmss(t)) {
+    time.dataset.v = mmss(t);
+    time.textContent = `${mmss(t)} / ${mmss(dur)}`;
+  }
+  if (play && play.dataset.p !== String(playing)) {
+    play.dataset.p = String(playing);
+    play.textContent = playing ? "Jeda" : t >= dur - 0.05 && dur ? "Putar ulang" : "Putar";
   }
 }
 
-function ensurePoll() {
+async function exportAnim() {
+  const A = S.anim;
   const it = item();
-  const need = ctx.state.view === "studio" && it && ["queued", "running"].includes(it.pipeline.render?.status);
-  if (need && !S.poll) {
-    S.poll = setInterval(async () => {
-      const cur = item();
-      if (!cur || ctx.state.view !== "studio") return stopPoll();
-      try {
-        const job = await ctx.store.latestRenderJob(cur.id);
-        if (job && job.id === cur.pipeline.render?.jobId && job.status !== cur.pipeline.render.status) {
-          cur.pipeline.render = { jobId: job.id, status: job.status, path: job.output_path || undefined, error: job.error || undefined };
-          await persist();
-          repaint();
-          if (job.status === "done") ctx.toast("Video selesai dirender");
-          if (job.status === "failed") ctx.toast("Render gagal. Lihat detailnya di langkah Render.", "error");
+  const p = it.pipeline;
+  if (A.exporting) return;
+  if (!A.tl) return ctx.toast("Buat adegan dulu.", "error");
+  if (!canExport()) return ctx.toast("Browser ini tidak bisa merekam video. Pakai Chrome atau Edge di komputer.", "error");
+  A.player?.pause();
+  if (A.result?.url) URL.revokeObjectURL(A.result.url);
+  A.result = null;
+  A.exporting = true;
+  A.hidden = false;
+  A.abort = new AbortController();
+  delete S.errors.animate;
+  repaint();
+  const onVis = () => {
+    if (document.hidden) A.hidden = true;
+  };
+  document.addEventListener("visibilitychange", onVis);
+  const o = animOpts(p);
+  try {
+    const res = await exportVideo(A.tl, o.style, {
+      voice: A.voiceFile,
+      music: A.musicFile,
+      musicVol: o.musicVol,
+      signal: A.abort.signal,
+      onProgress: (pr) => {
+        const bar = ctx.view.querySelector("#anim-prog");
+        const txt = ctx.view.querySelector("#anim-prog-text");
+        if (bar) bar.value = pr;
+        if (txt) txt.textContent = `Merekam… ${Math.round(pr * 100)}%`;
+      },
+    });
+    const slug = (it.title || "video").normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "video";
+    A.result = { url: URL.createObjectURL(res.blob), ext: res.ext, size: res.blob.size, name: `${slug}.${res.ext}`, saved: false, hidden: A.hidden };
+    p.anim = { ...p.anim, exported: true, at: new Date().toISOString() };
+    // Simpan salinan di penyimpanan Supabase supaya Publikasi dan "Detail dan file" bisa memakainya.
+    if (ctx.store.canUpload) {
+      if (res.blob.size > MAX_FILE_MB * 1024 * 1024) {
+        S.notes.animate = `Video ${formatBytes(res.blob.size)} melebihi batas ${MAX_FILE_MB} MB, jadi tidak disimpan online. Unduh file-nya.`;
+      } else {
+        try {
+          const meta = await ctx.store.uploadFile(it, new File([res.blob], A.result.name, { type: res.mime }));
+          A.result.saved = true;
+          p.render = { status: "done", path: meta.path, size: meta.size, ext: res.ext, at: new Date().toISOString() };
+          await persist({ files: [...(it.files || []), meta] });
+        } catch (err) {
+          S.notes.animate = `Video berhasil dibuat, tapi gagal disimpan online: ${ctx.errMsg(err)} Unduh file-nya.`;
         }
-      } catch {
-        /* coba lagi pada putaran berikutnya */
       }
-    }, 4000);
-  } else if (!need) stopPoll();
-}
-function stopPoll() {
-  clearInterval(S.poll);
-  S.poll = null;
+    }
+    await persist();
+    ctx.toast("Video selesai. Klik Unduh.");
+  } catch (err) {
+    if (err?.name === "AbortError") ctx.toast("Ekspor dibatalkan.");
+    else S.errors.animate = ctx.errMsg(err);
+  } finally {
+    document.removeEventListener("visibilitychange", onVis);
+    A.exporting = false;
+    A.abort = null;
+    repaint();
+  }
 }
 
 // ---------------------------------------------------------------------------
 // Tampilan
 // ---------------------------------------------------------------------------
 const sel = (list, v) => list.map((o) => `<option value="${o.id ?? o}"${(o.id ?? o) == v ? " selected" : ""}>${o.label ?? o}</option>`).join("");
+const vopts = (k) => VOCAB[k].map(([id, label]) => ({ id, label }));
 const mockBadge = (o) => (o?.mock ? `<p class="st-mock"><b>Contoh otomatis, bukan hasil AI.</b> ${esc(o.reason || "")}</p>` : "");
 
 function runBar(step, label, again) {
@@ -311,17 +401,24 @@ function runBar(step, label, again) {
 
 function panelBrief(it) {
   const b = it.pipeline.brief || { durationSec: 45, style: "edukasi" };
+  const busy = S.running.has("quick") || S.auto;
   return `<h2>Brief</h2>
-  <p class="st-lead">Tulis perintahnya seperti ke asisten. Kosongkan kalau kamu ingin agen mencari topik sendiri.</p>
+  <p class="st-lead">Tulis topik atau perintahnya seperti ke asisten. Kosongkan kalau kamu ingin agen mencari topik sendiri.</p>
   <label class="field"><span>Perintah</span>
-    <textarea data-brief="prompt" rows="4" placeholder="Contoh: Buatkan video tentang bagaimana kecerdasan buatan akan mengubah dunia pendidikan dalam 10 tahun ke depan.">${esc(b.prompt || "")}</textarea></label>
+    <textarea data-brief="prompt" rows="4" placeholder="Contoh: Jelaskan kenapa dolar AS berpengaruh ke harga barang di sekitar kita.">${esc(b.prompt || "")}</textarea></label>
   <div class="st-grid">
     <label class="field"><span>Durasi</span><select data-brief="durationSec">${sel([30, 45, 60, 90].map((n) => ({ id: n, label: n + " detik" })), b.durationSec || 45)}</select></label>
-    <label class="field"><span>Gaya video</span><select data-brief="style">${sel([{ id: "edukasi", label: "Edukasi" }, { id: "sinematik", label: "Dokumenter sinematik" }], b.style || "edukasi")}</select></label>
+    <label class="field"><span>Gaya bahasa</span><select data-brief="style">${sel([{ id: "edukasi", label: "Edukasi" }, { id: "sinematik", label: "Dokumenter sinematik" }], b.style || "edukasi")}</select></label>
     <label class="field"><span>Audiens</span><input type="text" data-brief="audience" value="${esc(b.audience || "")}" placeholder="Umum"></label>
     <label class="field"><span>Nada bicara</span><input type="text" data-brief="tone" value="${esc(b.tone || "")}" placeholder="Santai, seperti ke teman"></label>
   </div>
-  <p class="st-note">Format keluaran: vertikal 9:16, 1080 × 1920, MP4.</p>`;
+  <div class="runbar quick">
+    <button type="button" class="btn primary" data-st="run-quick"${busy ? " disabled" : ""}>${S.running.has("quick") ? "Agen bekerja…" : "Buat naskah, adegan, dan caption sekaligus"}</button>
+    <p class="st-note">Hanya <b>1 panggilan AI</b>, jadi hemat kuota gratis. Hasilnya langsung bisa dilihat di langkah Animasi.</p>
+  </div>
+  ${S.errors.quick ? `<p class="st-error" role="alert">${esc(S.errors.quick)}</p>` : ""}
+  <p class="st-note">Tidak mau memakai AI? Lewati langkah ini, tulis naskahmu sendiri di langkah Naskah, lalu buat adegan otomatis.</p>
+  <p class="st-note">Format keluaran: video vertikal 9:16, 1080 × 1920, dengan karakter animasi dan subtitle.</p>`;
 }
 
 function panelResearch(it) {
@@ -338,14 +435,14 @@ function panelResearch(it) {
     ${r.sources?.length ? `<h3>Sumber</h3><ul class="st-src">${r.sources.map((s) => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.title)}</a></li>`).join("")}</ul>` : ""}
     ${r.claims_to_verify?.length ? `<h3>Cek sebelum tayang</h3><ul>${r.claims_to_verify.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}`;
   }
-  return `<h2>Riset dan ide</h2><p class="st-lead">Agen mencari informasi terbaru, mengusulkan ide, dan menilai potensinya.</p>${runBar("research", p.brief?.prompt ? "Cari ide dan sumber" : "Cari ide otomatis", Boolean(r))}${out}`;
+  return `<h2>Riset dan ide <span class="muted">(opsional)</span></h2><p class="st-lead">Agen mencari informasi terbaru dan mengusulkan ide. Langkah ini boleh dilewati. Untuk topik berita atau angka, riset dan cek sumbernya sendiri sebelum tayang.</p>${runBar("research", p.brief?.prompt ? "Cari ide dan sumber" : "Cari ide otomatis", Boolean(r))}${out}`;
 }
 
 function panelHooks(it) {
   const p = it.pipeline;
   const h = p.hooks;
   const pick = p.hookPick ?? h?.best ?? 0;
-  return `<h2>Hook</h2><p class="st-lead">Delapan alternatif pembuka untuk 3 detik pertama. Skor menilai daya tarik dan kejujuran terhadap isi video.</p>
+  return `<h2>Hook</h2><p class="st-lead">Alternatif pembuka untuk 3 detik pertama. Skor menilai daya tarik dan kejujuran terhadap isi video.</p>
   ${runBar("hooks", "Buat hook", Boolean(h))}
   ${h ? `${mockBadge(h)}<ol class="st-list">${h.list.map((x, i) => `<li class="st-opt${pick === i ? " on" : ""}">
     <div class="st-opt-head"><strong>${esc(x.text)}</strong><span class="score">${esc(x.score)}/10</span></div>
@@ -357,65 +454,115 @@ function panelScript(it) {
   const p = it.pipeline;
   const s = p.script;
   const dur = p.brief?.durationSec || 45;
-  return `<h2>Naskah</h2><p class="st-lead">Narasi yang enak diucapkan. Kamu bebas menyuntingnya; perubahan tersimpan otomatis.</p>
-  ${runBar("script", "Tulis naskah", Boolean(s))}
-  ${s ? `${mockBadge(s)}<label class="field"><span>Naskah</span><textarea data-script rows="12">${esc(s.text)}</textarea></label>
-    <p class="st-note" id="script-meta">${wordCount(s.text)} kata, sekitar ${Math.round(wordCount(s.text) / WPS)} detik (target ${dur} detik).${p.scenes?.length ? " Setelah menyunting, jalankan ulang Storyboard." : ""}</p>
-    ${s.claims?.length ? `<h3>Klaim dalam naskah</h3><ul class="st-claims">${s.claims.map((c) => `<li class="${c.status === "perlu_dicek" ? "check" : ""}"><b>${c.status === "perlu_dicek" ? "Perlu dicek" : "Umum"}</b> ${esc(c.claim)}${c.note ? `<span class="muted"> ${esc(c.note)}</span>` : ""}</li>`).join("")}</ul>` : ""}` : ""}`;
+  const text = s?.text || "";
+  return `<h2>Naskah</h2><p class="st-lead">Narasi yang enak diucapkan. Tulis sendiri di bawah, atau minta AI. Perubahan tersimpan otomatis.</p>
+  ${runBar("script", "Tulis naskah dengan AI", Boolean(s?.text))}
+  ${s?.mock ? mockBadge(s) : ""}
+  <label class="field"><span>Naskah</span><textarea data-script rows="12" placeholder="Tempel atau ketik naskahmu di sini. Contoh: Kamu mungkin tak pernah memegang dolar. Tapi dolar ikut menentukan harga di sekitarmu…">${esc(text)}</textarea></label>
+  <p class="st-note" id="script-meta">${wordCount(text)} kata, sekitar ${Math.round(wordCount(text) / WPS)} detik (target ${dur} detik).${p.scenes?.length ? " Setelah menyunting, buat ulang Adegan." : ""}</p>
+  ${s?.claims?.length ? `<h3>Klaim dalam naskah</h3><ul class="st-claims">${s.claims.map((c) => `<li class="${c.status === "perlu_dicek" ? "check" : ""}"><b>${c.status === "perlu_dicek" ? "Perlu dicek" : "Umum"}</b> ${esc(c.claim)}${c.note ? `<span class="muted"> ${esc(c.note)}</span>` : ""}</li>`).join("")}</ul>` : ""}`;
 }
 
-function panelStoryboard(it) {
-  const p = it.pipeline;
-  const total = (p.scenes || []).reduce((a, s) => a + (Number(s.seconds) || 0), 0);
-  return `<h2>Storyboard</h2><p class="st-lead">Naskah dipecah menjadi adegan lengkap dengan arahan visual dan kata kunci untuk video stok.</p>
-  ${runBar("storyboard", "Buat storyboard", Boolean(p.scenes?.length))}
-  ${p.scenes?.length ? `${p.scenesMock ? mockBadge({ mock: true }) : ""}<p class="st-note">${p.scenes.length} adegan, total sekitar ${total} detik.</p>
-  <div class="scenes">${p.scenes.map((s) => `<article class="scene"><header><b>Adegan ${s.n}</b><span class="muted">${s.seconds} dtk</span></header>
-    <p class="scene-narr">${esc(s.narration)}</p>
-    <label class="field"><span>Arahan visual</span><textarea rows="2" data-scene-field="visual" data-n="${s.n}">${esc(s.visual || "")}</textarea></label>
-    <label class="field"><span>Kata kunci video stok (bahasa Inggris)</span><input type="text" data-scene-field="stockQuery" data-n="${s.n}" value="${esc(s.stockQuery || "")}"></label></article>`).join("")}</div>` : ""}`;
+function sceneCard(s, i, total, first) {
+  const f = (k, tag = "input", extra = "") => `data-scene-field="${k}" data-n="${s.n}"${extra}`;
+  return `<article class="scene scene-edit"><header><b>Adegan ${s.n}</b><span class="muted">${s.seconds} dtk</span>
+    <span class="scene-act"><button type="button" class="btn sm" data-st="scene-add" data-n="${s.n}">+ Tambah</button>${total > 1 ? `<button type="button" class="btn sm" data-st="scene-del" data-n="${s.n}">Hapus</button>` : ""}</span></header>
+    <label class="field"><span>Narasi</span><textarea rows="3" ${f("narration")}>${esc(s.narration)}</textarea></label>
+    <div class="st-grid sg-mini">
+      <label class="field"><span>Latar</span><select ${f("bg")}>${sel(vopts("bg"), s.bg)}</select></label>
+      <label class="field"><span>Ekspresi</span><select ${f("emotion")}>${sel(vopts("emotion"), s.emotion)}</select></label>
+      <label class="field"><span>Gerakan</span><select ${f("action")}>${sel(vopts("action"), s.action)}</select></label>
+      <label class="field"><span>Benda</span><select ${f("prop")}>${sel(vopts("prop"), s.prop)}</select></label>
+    </div>
+    <details class="scene-more"><summary>Atur detail</summary>
+      <div class="st-grid sg-mini">
+        <label class="field"><span>Kamera</span><select ${f("camera")}>${sel(vopts("camera"), s.camera)}</select></label>
+        <label class="field"><span>Efek</span><select ${f("effect")}>${sel(vopts("effect"), s.effect)}</select></label>
+        <label class="field"><span>Durasi (detik)</span><input type="number" min="2" max="10" step="0.5" ${f("seconds")} value="${s.seconds}"></label>
+        <label class="field"><span>Kata disorot (pisah koma)</span><input type="text" ${f("highlight")} value="${esc(s.highlight.join(", "))}"></label>
+      </div>
+      <label class="field"><span>Teks subtitle khusus (kosong = pakai narasi)</span><input type="text" ${f("caption")} value="${esc(s.caption)}"></label>
+      <label class="field"><span>Judul di atas layar (maks. 6 kata)</span><input type="text" ${f("title")} value="${esc(s.title)}"></label>
+    </details></article>`;
 }
 
-function panelVisuals(it) {
+function panelScenes(it) {
   const p = it.pipeline;
-  const busy = S.running.has("visuals");
-  return `<h2>Visual</h2><p class="st-lead">Agen mencari klip vertikal gratis dari Pexels untuk tiap adegan. Punya klip hasil generator AI (Veo, Runway, Kling, dan sejenisnya)? Tempel URL https-nya di adegan yang sesuai, itu menggantikan klip stok.</p>
-  ${p.scenes?.length ? `<div class="runbar"><button type="button" class="btn primary" data-st="run" data-step="visuals"${busy || S.auto ? " disabled" : ""}>${busy ? "Mencari klip…" : p.scenes.some((s) => s.clip) ? "Cari ulang klip stok" : "Cari video stok"}</button></div>` : `<p class="st-note">Buat storyboard dulu.</p>`}
-  ${S.errors.visuals ? `<p class="st-error" role="alert">${esc(S.errors.visuals)}</p>` : ""}${S.notes.visuals ? `<p class="st-note">${esc(S.notes.visuals)}</p>` : ""}
-  <div class="scenes">${(p.scenes || []).map((s) => `<article class="scene"><header><b>Adegan ${s.n}</b><span class="muted">${esc(s.stockQuery || "")}</span></header>
-    ${s.clipThumb && !s.manual ? `<img class="thumb" src="${esc(s.clipThumb)}" alt="Pratinjau klip adegan ${s.n}" loading="lazy">` : ""}
-    ${s.credit && !s.manual ? `<p class="muted">Video oleh ${esc(s.credit)} di <a href="${esc(s.page)}" target="_blank" rel="noopener noreferrer">Pexels</a></p>` : ""}
-    ${s.clipError ? `<p class="st-error">${esc(s.clipError)}</p>` : ""}
-    <label class="field"><span>URL klip sendiri (opsional)</span><input type="url" placeholder="https://" data-scene-field="manualClip" data-n="${s.n}" value="${s.manual ? esc(s.clip) : ""}"></label></article>`).join("")}</div>`;
-}
-
-function panelVoice(it) {
-  const p = it.pipeline;
-  const v = p.voice;
-  return `<h2>Suara</h2><p class="st-lead">Voice-over bahasa Indonesia dari naskah, dibuat lewat ElevenLabs.</p>
-  <label class="field"><span>Voice ID ElevenLabs (opsional jika sudah diisi di Vercel)</span><input type="text" data-voice-id value="${esc(v?.voiceId || "")}" placeholder="Salin dari pustaka suara ElevenLabs"></label>
-  <div class="runbar"><button type="button" class="btn primary" data-st="run" data-step="voice"${S.running.has("voice") || S.auto || !p.script?.text ? " disabled" : ""}>${S.running.has("voice") ? "Membuat suara…" : v?.path ? "Buat ulang suara" : "Buat suara"}</button></div>
-  ${S.errors.voice ? `<p class="st-error" role="alert">${esc(S.errors.voice)}</p>` : ""}${S.notes.voice ? `<p class="st-note">${esc(S.notes.voice)}</p>` : ""}
-  ${v?.path ? `<div class="st-audio">${S.urls.voice ? `<audio controls src="${esc(S.urls.voice)}"></audio>` : `<button type="button" class="btn sm" data-st="play-voice">Muat pemutar</button>`}<span class="muted">${Math.round((v.size || 0) / 1024)} KB</span></div>` : ""}`;
-}
-
-function panelRender(it) {
-  const p = it.pipeline;
-  const r = p.render;
-  const o = p.renderOpts || {};
-  const demo = ctx.store.mode === "demo";
-  const status = { queued: "Menunggu worker", running: "Sedang dirender", done: "Selesai", failed: "Gagal" }[r?.status];
-  return `<h2>Render video</h2><p class="st-lead">Menyatukan adegan, voice-over, subtitle otomatis, dan musik latar menjadi MP4 vertikal 1080 × 1920.</p>
-  ${demo ? `<p class="st-note">Render butuh Supabase dan worker. Di mode demo, bagian ini hanya menampilkan alurnya.</p>` : ""}
-  <div class="st-grid">
-    <label class="field"><span>Musik latar (URL https, opsional)</span><input type="url" data-render-opt="music" value="${esc(o.music || "")}" placeholder="https://… .mp3 bebas royalti"></label>
-    <label class="field"><span>Volume musik</span><select data-render-opt="volume">${sel([0.06, 0.12, 0.2].map((n) => ({ id: n, label: Math.round(n * 100) + "%" })), o.volume ?? 0.12)}</select></label>
+  const scenes = sanitizeScenes(p.scenes || []);
+  const total = scenes.reduce((a, s) => a + s.seconds, 0);
+  const busy = S.running.has("scenes");
+  const has = Boolean(p.script?.text?.trim());
+  return `<h2>Adegan animasi</h2><p class="st-lead">Naskah dipecah menjadi adegan. Tiap adegan menentukan latar, ekspresi, gerakan, dan benda yang dibawa karakter. Semua bisa kamu ubah.</p>
+  ${has ? "" : `<p class="st-note">Tulis naskah dulu di langkah Naskah.</p>`}
+  <div class="runbar">
+    <label class="field"><span>Instruksi tambahan untuk AI (opsional)</span><textarea data-instr="scenes" rows="2" placeholder="Contoh: lebih banyak adegan bergerak, pakai latar kota">${esc(S.instr.scenes || "")}</textarea></label>
+    <div class="st-opt-act">
+      <button type="button" class="btn primary" data-st="run" data-step="scenes"${busy || S.auto || !has ? " disabled" : ""}>${busy ? "Agen bekerja…" : scenes.length ? "Buat ulang dengan AI" : "Buat adegan dengan AI"}</button>
+      <button type="button" class="btn" data-st="scenes-auto"${busy || !has ? " disabled" : ""}>Buat otomatis tanpa AI</button>
+    </div>
   </div>
-  <div class="runbar"><button type="button" class="btn primary" data-st="queue-render"${demo || S.running.has("render") || S.auto || !p.scenes?.length || ["queued", "running"].includes(r?.status) ? " disabled" : ""}>${r?.status === "done" ? "Render ulang" : "Antrekan render"}</button></div>
-  ${S.errors.render ? `<p class="st-error" role="alert">${esc(S.errors.render)}</p>` : ""}
-  ${r ? `<p class="st-status ${r.status}"><b>${status}</b>${r.status === "failed" && r.error ? ": " + esc(r.error) : ""}${["queued", "running"].includes(r.status) ? ". Halaman ini memeriksa otomatis tiap beberapa detik." : ""}</p>` : ""}
-  ${r?.status === "queued" ? `<p class="st-note">Worker belum mengambil pekerjaan ini. Jalankan <code>node worker/render.mjs</code> di komputer yang punya ffmpeg (lihat README).</p>` : ""}
-  ${r?.status === "done" ? (S.urls.video ? `<video class="st-video" controls playsinline src="${esc(S.urls.video)}"></video><p><a class="btn sm" href="${esc(S.urls.video)}" download="video.mp4">Unduh MP4</a></p>` : `<button type="button" class="btn" data-st="load-video">Muat pratinjau dan unduhan</button>`) : ""}`;
+  ${S.errors.scenes ? `<p class="st-error" role="alert">${esc(S.errors.scenes)}</p>` : ""}${S.notes.scenes ? `<p class="st-note">${esc(S.notes.scenes)}</p>` : ""}
+  ${p.scenesMock ? mockBadge({ mock: true }) : ""}
+  ${scenes.length ? `<p class="st-note">${scenes.length} adegan, sekitar ${Math.round(total)} detik. Tombol "Buat otomatis tanpa AI" membaca kata kunci di naskah (uang, naik, turun, belajar, malam, dan sebagainya) untuk memilih visual.</p>
+  <div class="scenes">${scenes.map((s, i) => sceneCard(s, i, scenes.length)).join("")}</div>` : ""}`;
+}
+
+function panelAnimate(it) {
+  const p = it.pipeline;
+  const A = S.anim;
+  const scenes = p.scenes || [];
+  const o = animOpts(p);
+  const fmt = pickMime();
+  if (!scenes.length)
+    return `<h2>Animasi dan unduh</h2><p class="st-lead">Pratinjau video, tambahkan suara, lalu ekspor menjadi file yang bisa diunduh.</p><p class="st-note">Buat adegan dulu di langkah Adegan.</p>`;
+  const r = A.result;
+  const saved = p.render?.path;
+  return `<h2>Animasi dan unduh</h2><p class="st-lead">Pratinjau di bawah dibuat langsung di browsermu. Tambahkan suara narasi (opsional), lalu ekspor menjadi file video yang bisa diunduh.</p>
+  <div class="anim-layout">
+    <div class="anim-stage">
+      <canvas id="anim-canvas" class="anim-canvas" aria-label="Pratinjau video animasi"></canvas>
+      <div class="anim-ctl">
+        <button type="button" class="btn sm" id="anim-play" data-st="anim-play"${A.exporting ? " disabled" : ""}>Putar</button>
+        <input type="range" id="anim-seek" data-anim-seek min="0" max="1000" value="0" aria-label="Posisi video"${A.exporting ? " disabled" : ""}>
+        <span class="muted" id="anim-time">0:00</span>
+      </div>
+    </div>
+    <div class="anim-side">
+      <label class="field"><span>Gaya animasi</span><select data-anim-opt="style"${A.exporting ? " disabled" : ""}>${sel(vopts("style"), o.style)}</select></label>
+      <label class="field"><span>Suara narasi (opsional)</span><input type="file" accept="audio/*" data-anim-file="voice"${A.exporting ? " disabled" : ""}></label>
+      ${A.voiceFile ? `<p class="st-note">Suara dipakai: <b>${esc(A.voiceFile.name)}</b> (${mmss(A.voiceDur)}). Durasi adegan disesuaikan dengan suara. <button type="button" class="link" data-st="anim-clear" data-kind="voice">Hapus</button></p>` : `<p class="st-note">Rekam suaramu sendiri atau buat dengan alat suara gratis, lalu pilih filenya di sini. Tanpa suara, video tetap bisa diekspor (bisu).</p>`}
+      <label class="field"><span>Musik latar (opsional)</span><input type="file" accept="audio/*" data-anim-file="music"${A.exporting ? " disabled" : ""}></label>
+      ${A.musicFile ? `<p class="st-note">Musik: <b>${esc(A.musicFile.name)}</b> <button type="button" class="link" data-st="anim-clear" data-kind="music">Hapus</button></p>` : ""}
+      <label class="field"><span>Volume musik</span><select data-anim-opt="musicVol"${A.exporting ? " disabled" : ""}>${sel([0.08, 0.15, 0.25].map((n) => ({ id: n, label: Math.round(n * 100) + "%" })), o.musicVol)}</select></label>
+      <p class="st-note">Pakai musik yang bebas hak cipta atau milikmu sendiri.</p>
+    </div>
+  </div>
+  <div class="runbar anim-export">
+    ${A.exporting
+      ? `<progress id="anim-prog" max="1" value="0"></progress><p class="st-note" id="anim-prog-text">Merekam…</p><p class="st-note"><b>Jangan pindah tab atau menutup halaman</b> sampai selesai. Perekaman berjalan sepanjang durasi video.</p><button type="button" class="btn" data-st="anim-cancel">Batalkan</button>`
+      : `<button type="button" class="btn primary" data-st="anim-export"${fmt ? "" : " disabled"}>${r || p.render?.status === "done" ? "Ekspor ulang" : "Ekspor video"}</button>
+         <p class="st-note">${fmt ? `Format hasil: <b>${fmt.ext.toUpperCase()}</b>.${fmt.ext === "webm" ? " Browser ini merekam WebM. Instagram dan TikTok lebih aman dengan MP4: pakai Chrome atau Edge terbaru di komputer, atau ubah ke MP4 lewat CapCut." : ""}` : "Browser ini tidak bisa merekam video. Pakai Chrome atau Edge di komputer."}</p>`}
+  </div>
+  <div class="sub-box">
+    <h3>Subtitle</h3>
+    <p class="st-note">Subtitle dibuat otomatis dari naskah dan waktunya mengikuti adegan. Salin atau unduh untuk dipakai di web atau aplikasi lain.</p>
+    <div class="st-opt-act">
+      <button type="button" class="btn sm" data-st="copy-srt">Salin subtitle (SRT)</button>
+      <button type="button" class="btn sm" data-st="copy-plain">Salin teks saja</button>
+      <button type="button" class="btn sm" data-st="dl-srt">Unduh subtitle (.srt)</button>
+    </div>
+  </div>
+  ${S.errors.animate ? `<p class="st-error" role="alert">${esc(S.errors.animate)}</p>` : ""}${S.notes.animate ? `<p class="st-note">${esc(S.notes.animate)}</p>` : ""}
+  ${r
+    ? `<h3>Hasil</h3><video class="st-video" controls playsinline src="${esc(r.url)}"></video>
+       <p><a class="btn primary sm" href="${esc(r.url)}" download="${esc(r.name)}">Unduh ${esc(r.ext.toUpperCase())} (${formatBytes(r.size)})</a></p>
+       ${r.saved ? `<p class="st-note">Salinan juga tersimpan online (tersedia di Detail dan file serta Publikasi).</p>` : ""}
+       ${r.hidden ? `<p class="st-note">Tab sempat disembunyikan saat merekam, jadi video bisa tersendat. Periksa hasilnya; kalau patah-patah, ekspor ulang dan biarkan tab terbuka.</p>` : ""}`
+    : saved
+      ? S.urls.video
+        ? `<h3>Video tersimpan</h3><video class="st-video" controls playsinline src="${esc(S.urls.video)}"></video><p><a class="btn sm" href="${esc(S.urls.video)}" download="video.${esc(p.render.ext || "mp4")}">Unduh video tersimpan</a></p>`
+        : `<p><button type="button" class="btn sm" data-st="load-video">Muat video yang pernah diekspor</button></p>`
+      : ""}`;
 }
 
 function panelCaption(it) {
@@ -427,9 +574,9 @@ function panelCaption(it) {
   <label class="field"><span>Hashtag (pisahkan dengan spasi)</span><input type="text" data-pack="hashtags" value="${esc((k.hashtags || []).map((h) => "#" + h.replace(/^#/, "")).join(" "))}"></label>
   <label class="field"><span>Deskripsi</span><textarea rows="2" data-pack="description">${esc(k.description || "")}</textarea></label>
   <button type="button" class="btn sm" data-st="copy-pack">Salin caption dan hashtag</button>
-  <h3>Waktu tayang yang disarankan</h3>
-  <ul class="st-times">${(k.bestTimes || []).map((t, i) => `<li><b>${esc(platformOf(t.platform).label)}</b> ${esc(fmtShort(t.date))}, ${esc(t.time)} WIB <span class="muted">${esc(t.reason || "")}</span>
-    <button type="button" class="btn sm${it.publish_date === t.date ? " primary" : ""}" data-st="use-time" data-i="${i}">${it.publish_date === t.date ? "Dipakai" : "Pakai jadwal ini"}</button></li>`).join("")}</ul>
+  ${k.bestTimes?.length ? `<h3>Waktu tayang yang disarankan</h3>
+  <ul class="st-times">${k.bestTimes.map((t, i) => `<li><b>${esc(platformOf(t.platform).label)}</b> ${esc(fmtShort(t.date))}, ${esc(t.time)} WIB <span class="muted">${esc(t.reason || "")}</span>
+    <button type="button" class="btn sm${it.publish_date === t.date ? " primary" : ""}" data-st="use-time" data-i="${i}">${it.publish_date === t.date ? "Dipakai" : "Pakai jadwal ini"}</button></li>`).join("")}</ul>` : ""}
   ${k.note ? `<p class="st-note">${esc(k.note)}</p>` : ""}` : ""}`;
 }
 
@@ -458,27 +605,29 @@ function panelAnalytics(it) {
     ${ins.caveat ? `<p class="st-note">${esc(ins.caveat)}</p>` : ""}` : ""}`;
 }
 
-const PANELS = { brief: panelBrief, research: panelResearch, hooks: panelHooks, script: panelScript, storyboard: panelStoryboard, visuals: panelVisuals, voice: panelVoice, render: panelRender, caption: panelCaption, publish: panelPublish, analytics: panelAnalytics };
+const PANELS = { brief: panelBrief, research: panelResearch, hooks: panelHooks, script: panelScript, scenes: panelScenes, animate: panelAnimate, caption: panelCaption, publish: panelPublish, analytics: panelAnalytics };
 
 export function studioHTML() {
   const it = item();
   if (!it) return `<p class="empty">Proyek tidak ditemukan.</p>`;
   const p = it.pipeline;
+  if (!PANELS[S.step]) S.step = "brief";
   const doneN = STEPS.filter((s) => stepDone(p, s.id)).length;
   const demo = ctx.store.mode === "demo";
+  const busyAuto = S.auto || S.running.has("quick");
   return `<div class="studio">
     <div class="studio-top">
       <button type="button" class="btn sm" data-st="back">Kembali ke papan</button>
       <div class="studio-title"><h1>${esc(it.title)}</h1><p class="muted">${platHTMLInline(it.platform)}${esc(STAGES[stageIndex(it.status)].label)}, ${doneN} dari ${STEPS.length} langkah</p></div>
       <div class="studio-actions">
         <button type="button" class="btn sm" data-st="open-detail">Detail dan file</button>
-        <button type="button" class="btn primary" data-st="auto"${S.auto ? " disabled" : ""}>${S.auto ? "Agen bekerja…" : "Jalankan semua langkah"}</button>
+        <button type="button" class="btn primary" data-st="auto"${busyAuto ? " disabled" : ""}>${busyAuto ? "Agen bekerja…" : "Buat semuanya"}</button>
       </div>
     </div>
-    ${demo ? `<p class="st-banner">Mode demo: agen memakai contoh otomatis, bukan AI. Sambungkan Supabase dan isi kunci di Vercel untuk hasil sungguhan (lihat README).</p>` : ""}
+    ${demo ? `<p class="st-banner">Mode demo: agen memakai contoh otomatis, bukan AI. Animasi dan ekspor video tetap berfungsi. Sambungkan Supabase dan isi kunci AI di Vercel untuk hasil sungguhan (lihat README).</p>` : ""}
     <div class="studio-grid">
       <nav class="steps" aria-label="Langkah produksi"><ol>${STEPS.map((s, i) => {
-        const run = S.running.has(s.id);
+        const run = S.running.has(s.id) || (s.id === "script" && S.running.has("quick"));
         const d = stepDone(p, s.id);
         return `<li><button type="button" class="step${S.step === s.id ? " cur" : ""}${d ? " done" : ""}${run ? " run" : ""}" data-st="goto" data-step="${s.id}"${S.step === s.id ? ' aria-current="step"' : ""}><span class="dot" aria-hidden="true">${d ? "✓" : i + 1}</span>${s.label}${run ? '<span class="sr"> sedang berjalan</span>' : ""}</button></li>`;
       }).join("")}</ol></nav>
@@ -502,6 +651,10 @@ export function studioListHTML(items) {
 // ---------------------------------------------------------------------------
 // Aksi
 // ---------------------------------------------------------------------------
+function renumber(list) {
+  return list.map((s, i) => ({ ...s, n: i + 1 }));
+}
+
 async function onClick(e) {
   const open = e.target.closest("[data-studio-open]");
   if (open && !e.target.closest("button")) return openStudio(open.dataset.studioOpen);
@@ -514,15 +667,23 @@ async function onClick(e) {
   if (!it) return;
 
   if (a === "back") {
+    S.anim.player?.pause();
     ctx.state.view = "papan";
-    stopPoll();
     ctx.render();
   } else if (a === "goto") {
+    S.anim.player?.pause();
     S.step = b.dataset.step;
     repaint();
     if (S.step === "publish") onPublishOpened(it);
   } else if (a === "run") {
     runStep(b.dataset.step, S.instr[b.dataset.step] || "");
+  } else if (a === "run-quick") {
+    if (!p.brief) p.brief = { durationSec: 45, style: "edukasi" };
+    const r = await runStep("quick");
+    if (r.ok) {
+      S.step = "animate";
+      repaint();
+    }
   } else if (a === "auto") {
     autopilot();
   } else if (a === "open-detail") {
@@ -544,13 +705,60 @@ async function onClick(e) {
     p.hookPick = Number(b.dataset.i);
     await persist();
     repaint();
-  } else if (a === "play-voice") {
-    try {
-      S.urls.voice = await ctx.store.signedUrl(p.voice.path);
-      repaint();
-    } catch (err) {
-      ctx.toast(ctx.errMsg(err), "error");
+  } else if (a === "scenes-auto") {
+    if (!p.script?.text?.trim()) return;
+    p.scenes = autoScenes(p.script.text, { title: ribbonTitle(it.title) });
+    p.scenesMock = false;
+    delete S.errors.scenes;
+    S.notes.scenes = "Adegan dibuat otomatis dari kata kunci di naskah, tanpa AI.";
+    await persist();
+    repaint();
+  } else if (a === "scene-add" || a === "scene-del") {
+    const list = sanitizeScenes(p.scenes || []);
+    const at = Number(b.dataset.n) - 1;
+    if (a === "scene-add") list.splice(at + 1, 0, sanitizeScene({ narration: "Tulis narasi adegan ini.", seconds: 4, bg: list[at]?.bg, action: "diam" }, at + 1));
+    else if (list.length > 1) list.splice(at, 1);
+    p.scenes = renumber(list);
+    await persist();
+    repaint();
+  } else if (a === "anim-play") {
+    const pl = S.anim.player;
+    if (!pl) return;
+    pl.playing ? pl.pause() : pl.play();
+  } else if (a === "copy-srt" || a === "copy-plain" || a === "dl-srt") {
+    const f = subtitleFiles(p, S.anim.voiceDur);
+    if (!f.plain.trim()) return ctx.toast("Naskah kosong. Buat adegan dulu.", "error");
+    const text = a === "copy-plain" ? f.plain : f.srt;
+    if (a === "dl-srt") {
+      const slug = (it.title || "subtitle").normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "subtitle";
+      const url = URL.createObjectURL(new Blob([text], { type: "application/x-subrip;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${slug}.srt`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+    } else {
+      try {
+        await navigator.clipboard.writeText(text);
+        ctx.toast(a === "copy-plain" ? "Teks subtitle disalin" : "Subtitle SRT disalin");
+      } catch {
+        ctx.toast("Tidak bisa menyalin otomatis. Pilih Unduh subtitle lalu buka filenya.", "error");
+      }
     }
+  } else if (a === "anim-export") {
+    exportAnim();
+  } else if (a === "anim-cancel") {
+    S.anim.abort?.abort();
+  } else if (a === "anim-clear") {
+    const A = S.anim;
+    const k = b.dataset.kind;
+    if (A[k + "Url"]) URL.revokeObjectURL(A[k + "Url"]);
+    A[k + "File"] = null;
+    A[k + "Url"] = "";
+    if (k === "voice") A.voiceDur = 0;
+    repaint();
   } else if (a === "load-video") {
     try {
       S.urls.video = await ctx.store.signedUrl(p.render.path);
@@ -558,8 +766,6 @@ async function onClick(e) {
     } catch (err) {
       ctx.toast(ctx.errMsg(err), "error");
     }
-  } else if (a === "queue-render") {
-    queueRender();
   } else if (a === "copy-pack") {
     try {
       await navigator.clipboard.writeText(packText(p.pack));
@@ -584,7 +790,7 @@ async function onClick(e) {
   }
 }
 
-function onChange(e) {
+async function onChange(e) {
   const it = item();
   if (!it || ctx.state.view !== "studio") return;
   const p = it.pipeline;
@@ -602,32 +808,41 @@ function onChange(e) {
       if (m) m.textContent = `${wordCount(t.value)} kata, sekitar ${Math.round(wordCount(t.value) / WPS)} detik.`;
     });
   } else if (t.dataset.sceneField) {
-    const sc = p.scenes.find((s) => s.n === Number(t.dataset.n));
+    const list = sanitizeScenes(p.scenes || []);
+    const sc = list.find((s) => s.n === Number(t.dataset.n));
     if (!sc) return;
-    if (t.dataset.sceneField === "manualClip") {
-      const v = t.value.trim();
-      if (v && !/^https:\/\//i.test(v)) {
-        ctx.toast("URL klip harus diawali https://", "error");
-        return;
-      }
-      if (v) Object.assign(sc, { clip: v, manual: true, clipThumb: "", credit: "", clipError: "" });
-      else Object.assign(sc, { clip: "", manual: false });
-    } else sc[t.dataset.sceneField] = t.value;
-    persist().then(() => t.dataset.sceneField === "manualClip" && repaint());
+    const k = t.dataset.sceneField;
+    if (k === "narration" && !t.value.trim()) {
+      ctx.toast("Narasi tidak boleh kosong. Hapus adegannya bila tidak dipakai.", "error");
+      return repaint();
+    }
+    if (k === "highlight") sc.highlight = t.value.split(/[,;]+/).map((x) => x.trim()).filter(Boolean);
+    else if (k === "seconds") sc.seconds = Number(t.value) || sc.seconds;
+    else sc[k] = t.value;
+    p.scenes = list.map((s) => sanitizeScene(s, s.n - 1));
+    await persist();
+    if (k === "seconds" || k === "narration") repaint();
+  } else if (t.dataset.animOpt) {
+    p.anim = { ...p.anim, [t.dataset.animOpt]: t.dataset.animOpt === "musicVol" ? Number(t.value) : t.value };
+    persist();
+    rebuildAnim(S.anim.player?.t || 0);
+  } else if (t.dataset.animFile) {
+    const f = t.files?.[0];
+    const kind = t.dataset.animFile;
+    const A = S.anim;
+    if (!f) return;
+    if (f.size > 80 * 1024 * 1024) return ctx.toast("File audio terlalu besar (maks. 80 MB).", "error");
+    const dur = await audioDuration(f);
+    if (!dur) return ctx.toast("File audio ini tidak bisa dibaca. Coba MP3, WAV, atau M4A.", "error");
+    if (A[kind + "Url"]) URL.revokeObjectURL(A[kind + "Url"]);
+    A[kind + "File"] = f;
+    A[kind + "Url"] = URL.createObjectURL(f);
+    if (kind === "voice") A.voiceDur = dur;
+    repaint();
   } else if (t.dataset.pack) {
     if (t.dataset.pack === "hashtags") p.pack.hashtags = t.value.split(/\s+/).map((h) => h.replace(/^#/, "")).filter(Boolean);
     else p.pack[t.dataset.pack] = t.value;
     persist({ caption: packText(p.pack) });
-  } else if ("voiceId" in t.dataset) {
-    p.voice = { ...p.voice, voiceId: t.value.trim() };
-    persist();
-  } else if (t.dataset.renderOpt) {
-    p.renderOpts = { ...p.renderOpts, [t.dataset.renderOpt]: t.dataset.renderOpt === "volume" ? Number(t.value) : t.value.trim() };
-    if (t.dataset.renderOpt === "music" && p.renderOpts.music && !/^https:\/\//i.test(p.renderOpts.music)) {
-      ctx.toast("URL musik harus diawali https://", "error");
-      p.renderOpts.music = "";
-    }
-    persist();
   }
 }
 const $meta = () => document.getElementById("script-meta");

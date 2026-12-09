@@ -210,7 +210,7 @@ function problems(it, mode) {
   const sel = P.accounts.filter((a) => f.accounts.has(a.id));
   if (!sel.length) list.push("Pilih minimal satu akun.");
   if (mode !== "draft") {
-    if (!videoPath(it)) list.push("Video belum tersedia. Render video dulu di langkah Render.");
+    if (!videoPath(it)) list.push("Video belum tersedia. Ekspor video dulu di langkah Animasi dan unduh.");
     if (mode === "schedule") {
       const iso = localToISO(f.date, f.time);
       if (!iso) list.push("Isi tanggal dan jam tayang.");
@@ -238,7 +238,7 @@ export function publishingHTML(it) {
   schedulePoll();
   const connected = P.accounts.filter((a) => a.status === "connected");
   const checks = [
-    [Boolean(videoPath(it)), isDemo() && !(it.pipeline?.render?.status === "done") ? "Video contoh (simulasi, tanpa render)" : "Video final sudah dirender"],
+    [Boolean(videoPath(it)), isDemo() && !(it.pipeline?.render?.status === "done") ? "Video contoh (simulasi, belum diekspor)" : "Video final sudah diekspor"],
     [Boolean(it.pipeline?.pack), "Caption dan hashtag siap"],
     [connected.length > 0, connected.length ? `${connected.length} akun terhubung` : "Hubungkan minimal satu akun"],
   ];
@@ -305,7 +305,7 @@ function fieldsHTML(it) {
   const text = sel.length ? [...plats].map((p) => `${label(p)}: ${buildText(payloadFor(it, sel.find((a) => a.platform === p)), p).length} karakter`).join(" · ") : "";
   return `<div class="pub-video">
     <b>Video</b>
-    ${vp ? (isDemo() && !(it.pipeline?.render?.status === "done") ? `<p class="muted">Video contoh (simulasi).</p>` : P.videoUrl ? `<video class="st-video" controls playsinline src="${esc(P.videoUrl)}"></video>` : `<button type="button" class="btn sm" data-pub="load-video">Muat pratinjau video</button>`) : `<p class="st-error">Belum ada video. Render dulu di langkah Render.</p>`}
+    ${vp ? (isDemo() && !(it.pipeline?.render?.status === "done") ? `<p class="muted">Video contoh (simulasi).</p>` : P.videoUrl ? `<video class="st-video" controls playsinline src="${esc(P.videoUrl)}"></video>` : `<button type="button" class="btn sm" data-pub="load-video">Muat pratinjau video</button>`) : `<p class="st-error">Belum ada video. Ekspor dulu di langkah Animasi dan unduh.</p>`}
   </div>
 
   <label class="field"><span>Caption (Instagram dan TikTok)</span><textarea rows="4" data-pub-field="caption">${esc(f.caption)}</textarea></label>

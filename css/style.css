@@ -450,3 +450,27 @@ fieldset legend { padding: 0; margin-bottom: 8px; }
   .pub-actions .btn { flex: 1 1 100%; }
   .pub-badge { margin-left: 0; }
 }
+
+/* ---- Animasi karakter (Studio: Adegan, Animasi dan unduh) ---- */
+.anim-layout { display: grid; grid-template-columns: minmax(0, 320px) minmax(0, 1fr); gap: 24px; align-items: start; margin-bottom: 8px; }
+.anim-stage { display: flex; flex-direction: column; gap: 10px; }
+.anim-canvas { width: 100%; aspect-ratio: 9 / 16; border-radius: 12px; background: #000; display: block; border: 1px solid var(--line); }
+.anim-ctl { display: flex; align-items: center; gap: 10px; }
+.anim-ctl input[type=range] { flex: 1; min-width: 0; }
+.anim-ctl .muted { font-variant-numeric: tabular-nums; min-width: 84px; text-align: right; font-size: 13px; }
+.anim-side .field { margin-bottom: 12px; }
+.anim-export { margin-top: 12px; }
+.anim-export progress { width: 100%; max-width: 420px; height: 12px; }
+.scene-edit header { align-items: center; flex-wrap: wrap; }
+.scene-act { margin-left: auto; display: flex; gap: 6px; }
+.scene-more { margin: 4px 0 12px; }
+.scene-more summary { cursor: pointer; font-size: 13px; color: var(--ink-2); margin-bottom: 8px; }
+.sg-mini { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
+.runbar.quick { margin-top: 12px; }
+@media (max-width: 720px) {
+  .anim-layout { grid-template-columns: 1fr; }
+  .anim-stage { max-width: 320px; }
+}
+
+.sub-box { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.sub-box h3 { margin-top: 0; }

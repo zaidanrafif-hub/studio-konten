@@ -24,7 +24,7 @@ export async function callAgent(store, agent, payload) {
   const res = await post(store, "/api/agent", { agent, ...payload });
   if (res.ok) return { result: res.json.result, mock: false };
   if (res.json.code === "NO_AI_KEY") {
-    return { result: await mockAgent(agent, payload), mock: true, reason: "ANTHROPIC_API_KEY belum diisi di Vercel, jadi memakai contoh otomatis." };
+    return { result: await mockAgent(agent, payload), mock: true, reason: "Kunci AI belum diisi di Vercel (GEMINI_API_KEY atau ANTHROPIC_API_KEY), jadi memakai contoh otomatis." };
   }
   if (res.status === 404) {
     return { result: await mockAgent(agent, payload), mock: true, reason: "Endpoint /api belum aktif (jalankan lewat Vercel atau `vercel dev`), jadi memakai contoh otomatis." };
