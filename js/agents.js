@@ -44,7 +44,8 @@ export async function callVisuals(store, scenes) {
 
 export async function callVoice(store, payload) {
   if (store.mode === "demo") return { unavailable: "Suara butuh Supabase dan ELEVENLABS_API_KEY di Vercel." };
-  const res = await post(store, "/api/voice", payload);
+  const { contentId, text, voiceId, style, speed } = payload;
+  const res = await post(store, "/api/voice", { contentId, text, voiceId, style, speed });
   if (res.ok) return { voice: res.json };
   if (res.json.code === "NO_VOICE_KEY") return { unavailable: "ELEVENLABS_API_KEY belum diisi di Vercel." };
   if (res.status === 404) return { unavailable: "Endpoint /api belum aktif (jalankan lewat Vercel)." };

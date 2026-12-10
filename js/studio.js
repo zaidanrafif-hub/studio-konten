@@ -1,7 +1,7 @@
 // AI Media Studio: ruang kerja satu proyek, dari brief sampai video animasi karakter yang bisa diunduh.
 // Semua hasil disimpan di item.pipeline (kolom JSON "pipeline" di tabel contents).
 // Video dibuat dan diekspor di browser (js/anim.js): tanpa worker, tanpa ffmpeg, tanpa stok video.
-import { callAgent } from "./agents.js";
+import { callAgent, callVoice } from "./agents.js";
 import { initPublishing, publishingHTML, onPublishOpened } from "./publishing.js";
 import { esc, platformOf, PLATFORMS, STAGES, todayStr, fmtShort, stageIndex, blankItem, MAX_FILE_MB, formatBytes } from "./model.js";
 import { VOCAB, WPS, sanitizeScene, sanitizeScenes, autoScenes, wordCount, buildSrt, buildPlainSubtitle } from "./anim-scenes.js";
@@ -319,6 +319,43 @@ function tick(t, playing) {
   }
 }
 
+// Buat suara lewat ElevenLabs, simpan salinannya, lalu pakai sebagai suara video.
+async function makeVoice() {
+  const it = item();
+  const p = it.pipeline;
+  const A = S.anim;
+  const text = (p.script?.text || "").trim();
+  if (!text) return ctx.toast("Tulis naskah dulu.", "error");
+  S.running.add("voice");
+  delete S.errors.voice;
+  delete S.notes.voice;
+  repaint();
+  try {
+    const v = p.voice || {};
+    const r = await callVoice(ctx.store, { contentId: it.id, text, voiceId: v.voiceId || undefined, style: v.style || "netral", speed: Number(v.speed) || 1 });
+    if (r.unavailable) {
+      S.notes.voice = r.unavailable;
+      return;
+    }
+    const url = await ctx.store.signedUrl(r.voice.path);
+    const blob = await (await fetch(url)).blob();
+    const file = new File([blob], "suara-elevenlabs.mp3", { type: "audio/mpeg" });
+    if (A.voiceUrl) URL.revokeObjectURL(A.voiceUrl);
+    A.voiceFile = file;
+    A.voiceUrl = URL.createObjectURL(file);
+    A.voiceDur = await audioDuration(file);
+    p.voice = { ...v, path: r.voice.path, at: new Date().toISOString() };
+    await persist();
+    rebuildAnim(S.anim.player?.t || 0);
+    ctx.toast("Suara dibuat dan dipakai di video.");
+  } catch (err) {
+    S.errors.voice = ctx.errMsg(err);
+  } finally {
+    S.running.delete("voice");
+    repaint();
+  }
+}
+
 async function exportAnim() {
   const A = S.anim;
   const it = item();
@@ -529,7 +566,21 @@ function panelAnimate(it) {
     </div>
     <div class="anim-side">
       <label class="field"><span>Gaya animasi</span><select data-anim-opt="style"${A.exporting ? " disabled" : ""}>${sel(vopts("style"), o.style)}</select></label>
-      <label class="field"><span>Suara narasi (opsional)</span><input type="file" accept="audio/*" data-anim-file="voice"${A.exporting ? " disabled" : ""}></label>
+      <div class="voice-box">
+        <h3>Suara narasi</h3>
+        <p class="st-note">Buat suara dengan ElevenLabs dari naskah, atau pilih file suaramu sendiri di bawah.</p>
+        <label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>
+        <div class="st-grid sg-mini">
+          <label class="field"><span>Gaya</span><select data-voice-opt="style">${sel([{ id: "netral", label: "Netral" }, { id: "ekspresif", label: "Ekspresif (nada lebih hidup)" }, { id: "tenang", label: "Tenang" }], p.voice?.style || "netral")}</select></label>
+          <label class="field"><span>Kecepatan</span><select data-voice-opt="speed">${sel([{ id: 0.9, label: "Lambat (0.9x)" }, { id: 1, label: "Normal (1x)" }, { id: 1.1, label: "Cepat (1.1x)" }], Number(p.voice?.speed) || 1)}</select></label>
+        </div>
+        <div class="st-opt-act">
+          <button type="button" class="btn sm primary" data-st="anim-voice-ai"${S.running.has("voice") || A.exporting || ctx.store.mode === "demo" || !p.script?.text?.trim() ? " disabled" : ""}>${S.running.has("voice") ? "Membuat suara…" : "Buat suara dengan ElevenLabs"}</button>
+        </div>
+        ${ctx.store.mode === "demo" ? `<p class="st-note">Suara AI butuh Supabase dan kunci ElevenLabs di Vercel.</p>` : ""}
+        ${S.errors.voice ? `<p class="st-error" role="alert">${esc(S.errors.voice)}</p>` : ""}${S.notes.voice ? `<p class="st-note">${esc(S.notes.voice)}</p>` : ""}
+      </div>
+      <label class="field"><span>Atau pilih file suara sendiri</span><input type="file" accept="audio/*" data-anim-file="voice"${A.exporting ? " disabled" : ""}></label>
       ${A.voiceFile ? `<p class="st-note">Suara dipakai: <b>${esc(A.voiceFile.name)}</b> (${mmss(A.voiceDur)}). Durasi adegan disesuaikan dengan suara. <button type="button" class="link" data-st="anim-clear" data-kind="voice">Hapus</button></p>` : `<p class="st-note">Rekam suaramu sendiri atau buat dengan alat suara gratis, lalu pilih filenya di sini. Tanpa suara, video tetap bisa diekspor (bisu).</p>`}
       <label class="field"><span>Musik latar (opsional)</span><input type="file" accept="audio/*" data-anim-file="music"${A.exporting ? " disabled" : ""}></label>
       ${A.musicFile ? `<p class="st-note">Musik: <b>${esc(A.musicFile.name)}</b> <button type="button" class="link" data-st="anim-clear" data-kind="music">Hapus</button></p>` : ""}
@@ -747,6 +798,8 @@ async function onClick(e) {
         ctx.toast("Tidak bisa menyalin otomatis. Pilih Unduh subtitle lalu buka filenya.", "error");
       }
     }
+  } else if (a === "anim-voice-ai") {
+    makeVoice();
   } else if (a === "anim-export") {
     exportAnim();
   } else if (a === "anim-cancel") {
@@ -822,6 +875,12 @@ async function onChange(e) {
     p.scenes = list.map((s) => sanitizeScene(s, s.n - 1));
     await persist();
     if (k === "seconds" || k === "narration") repaint();
+  } else if ("voiceId" in t.dataset) {
+    p.voice = { ...p.voice, voiceId: t.value.trim() };
+    persist();
+  } else if (t.dataset.voiceOpt) {
+    p.voice = { ...p.voice, [t.dataset.voiceOpt]: t.dataset.voiceOpt === "speed" ? Number(t.value) : t.value };
+    persist();
   } else if (t.dataset.animOpt) {
     p.anim = { ...p.anim, [t.dataset.animOpt]: t.dataset.animOpt === "musicVol" ? Number(t.value) : t.value };
     persist();

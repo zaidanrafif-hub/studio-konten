@@ -474,3 +474,6 @@ fieldset legend { padding: 0; margin-bottom: 8px; }
 
 .sub-box { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
 .sub-box h3 { margin-top: 0; }
+
+.voice-box { margin: 4px 0 16px; padding: 12px 0 4px; border-top: 1px solid var(--line); }
+.voice-box h3 { margin: 0 0 4px; }
