@@ -1102,14 +1102,21 @@ export async function exportVideo(tl, styleId, { voice, music, musicVol = 0.15, 
     rec.onstop = res;
     rec.onerror = (e) => rej(e.error || new Error("Perekaman gagal."));
   });
-  if (ac && ac.state === "suspended") await ac.resume();
+  // Audio dan video harus mulai di waktu yang sama. Pastikan AudioContext sudah "running"
+  // (kalau masih suspended, jam audio belum jalan dan suara terlambat atau "tersangkut").
+  if (ac) {
+    if (ac.state !== "running") await ac.resume();
+    if (ac.state !== "running") await new Promise((r) => setTimeout(r, 80));
+  }
+  const LEAD = 0.12; // jeda kecil agar buffer audio dan perekam siap sebelum frame pertama
   rec.start(500);
-  const t0 = performance.now();
-  sources.forEach((s) => s.start(ac.currentTime + 0.05));
+  const startAt = ac ? ac.currentTime + LEAD : 0;
+  sources.forEach((s) => s.start(startAt));
+  const t0 = performance.now() + LEAD * 1000;
   await new Promise((resolve, reject) => {
     const loop = (now) => {
       if (signal?.aborted) return reject(new DOMException("Dibatalkan", "AbortError"));
-      const t = (now - t0) / 1000;
+      const t = Math.max(0, (now - t0) / 1000);
       if (t >= tl.duration) {
         drawFrame(ctx, tl, tl.duration - 0.001, styleId);
         return resolve();

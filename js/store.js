@@ -56,7 +56,22 @@ function demoStore() {
       return null;
     },
     async list() {
-      return rows.map((r) => normalize(r));
+      return rows.filter((r) => !r.deleted_at).map((r) => normalize(r));
+    },
+    async listTrash() {
+      return rows.filter((r) => r.deleted_at).sort((a, b) => (b.deleted_at > a.deleted_at ? 1 : -1)).map((r) => normalize(r));
+    },
+    async softRemove(id) {
+      const i = rows.findIndex((r) => r.id === id);
+      if (i < 0) throw new Error("Konten tidak ditemukan.");
+      rows[i] = { ...rows[i], deleted_at: new Date().toISOString() };
+      save();
+    },
+    async restore(id) {
+      const i = rows.findIndex((r) => r.id === id);
+      if (i < 0) throw new Error("Konten tidak ditemukan.");
+      rows[i] = { ...rows[i], deleted_at: null };
+      save();
     },
     async create(item) {
       const row = blankItem({ ...pick(item), id: item.id || uid() });
@@ -349,8 +364,18 @@ async function supabaseStore() {
       await sb.auth.signOut();
     },
 
+    async listTrash() {
+      const rows = check(await sb.from("contents").select("*").not("deleted_at", "is", null).order("deleted_at", { ascending: false }));
+      return rows.map(normalize);
+    },
+    async softRemove(id) {
+      check(await sb.from("contents").update({ deleted_at: new Date().toISOString() }).eq("id", id).select());
+    },
+    async restore(id) {
+      check(await sb.from("contents").update({ deleted_at: null }).eq("id", id).select());
+    },
     async list() {
-      const rows = check(await sb.from("contents").select("*").order("created_at", { ascending: false }));
+      const rows = check(await sb.from("contents").select("*").is("deleted_at", null).order("created_at", { ascending: false }));
       return rows.map(normalize);
     },
     async create(item) {

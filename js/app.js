@@ -44,7 +44,8 @@ const state = {
   store: null,
   user: null,
   items: [],
-  view: ["papan", "daftar", "kalender", "studio"].includes(pref("view")) ? pref("view") : "papan",
+  view: ["papan", "daftar", "kalender", "studio", "sampah"].includes(pref("view")) ? pref("view") : "papan",
+  trash: [],
   q: "",
   platform: "",
   cursor: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
@@ -271,6 +272,7 @@ function render() {
     state.view === "papan" ? boardHTML(items)
     : state.view === "daftar" ? listHTML(items)
     : state.view === "kalender" ? calendarHTML(items)
+    : state.view === "sampah" ? trashHTML(state.trash)
     : state.studioId && byId(state.studioId) ? studioHTML()
     : studioListHTML(items);
   if (state.view === "papan" && scroll) $(".board").scrollLeft = scroll;
@@ -484,11 +486,12 @@ async function deleteDraft(btn) {
   const item = state.draft.item;
   setSaving(true);
   try {
-    await state.store.remove(item);
+    // Hapus sementara: masuk Sampah dan bisa dipulihkan. Hapus permanen ada di Sampah.
+    await state.store.softRemove(item.id);
     state.items = state.items.filter((i) => i.id !== item.id);
     el.dlg.close();
     render();
-    toast("Konten dihapus");
+    toast("Dipindah ke Sampah");
   } catch (err) {
     toast(errMsg(err), "error");
     setSaving(false);
@@ -645,8 +648,61 @@ $$(".tab").forEach((b) =>
     if (state.view === "studio") state.studioId = null;
     pref("view", state.view);
     render();
+    if (state.view === "sampah") loadTrash();
   }),
 );
+
+// ---- Sampah ----
+function trashHTML(rows) {
+  if (!rows.length) return `<section class="trash"><h2>Sampah</h2><p class="empty">Sampah kosong. Proyek yang dihapus akan muncul di sini.</p></section>`;
+  return `<section class="trash"><h2>Sampah</h2>
+    <p class="muted">Proyek di sampah bisa dipulihkan. Hapus permanen tidak bisa dibatalkan.</p>
+    <ul class="trash-list">${rows.map((it) => `<li>
+      <div><strong>${esc(it.title || "Tanpa judul")}</strong><small class="muted"> dihapus ${esc(new Date(it.deleted_at).toLocaleString("id-ID"))}</small></div>
+      <div class="trash-acts">
+        <button type="button" class="btn sm" data-trash="restore" data-id="${esc(it.id)}">Pulihkan</button>
+        <button type="button" class="btn sm danger" data-trash="purge" data-id="${esc(it.id)}">Hapus permanen</button>
+      </div></li>`).join("")}</ul></section>`;
+}
+
+async function loadTrash() {
+  try {
+    state.trash = (await state.store.listTrash()).map(normalize);
+  } catch (err) {
+    state.trash = [];
+    toast(errMsg(err), "error");
+  }
+  render();
+}
+
+el.view.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-trash]");
+  if (!b) return;
+  const id = b.dataset.id;
+  const item = state.trash.find((i) => i.id === id);
+  if (!item) return;
+  try {
+    if (b.dataset.trash === "restore") {
+      await state.store.restore(id);
+      state.trash = state.trash.filter((i) => i.id !== id);
+      await loadItems();
+      toast("Proyek dipulihkan");
+    } else if (b.dataset.trash === "purge") {
+      if (!b.dataset.armed) {
+        b.dataset.armed = "1";
+        b.textContent = "Klik lagi untuk hapus permanen";
+        setTimeout(() => { delete b.dataset.armed; b.textContent = "Hapus permanen"; }, 3000);
+        return;
+      }
+      await state.store.remove(item);
+      state.trash = state.trash.filter((i) => i.id !== id);
+      toast("Dihapus permanen");
+    }
+    render();
+  } catch (err) {
+    toast(errMsg(err), "error");
+  }
+});
 
 $("#capture-form").addEventListener("submit", addIdea);
 $("#new-item").addEventListener("click", () => openDetail(null));

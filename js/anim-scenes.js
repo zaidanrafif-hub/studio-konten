@@ -140,7 +140,15 @@ export function autoScenes(script, opts = {}) {
 // ---------------------------------------------------------------------------
 // Beri tiap adegan waktu mulai/selesai. Jika durasi suara diketahui, semua adegan diskalakan
 // proporsional supaya pas dengan suara (ditambah sedikit jeda di akhir).
-export function buildTimeline(scenes, voiceSec = 0, tail = 0.6) {
+// Adegan penutup: kartu "ikuti" di akhir video (bisa dimatikan lewat opsi ending: false).
+export const ENDING_TEXT = "Ikuti untuk bagian berikutnya";
+export function endingScene(seconds = 2.5) {
+  return sanitizeScene({ narration: "", seconds, bg: "abstrak", emotion: "senang", action: "rayakan", prop: "tidak_ada", effect: "bintang", title: "Terima kasih", caption: ENDING_TEXT, highlight: ["Ikuti"] }, 999);
+}
+
+export function buildTimeline(scenes, voiceSec = 0, tail = 0.6, { ending = true } = {}) {
+  const list = ending ? [...scenes, endingScene()] : scenes;
+  scenes = list;
   const base = scenes.map((s) => Math.max(0.5, Number(s.seconds) || 3));
   const sum = base.reduce((a, b) => a + b, 0) || 1;
   const target = voiceSec > 0 ? voiceSec + tail : sum;

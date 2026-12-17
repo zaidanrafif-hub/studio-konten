@@ -44,6 +44,14 @@ export function buildText(payload, platform) {
   return [base.trim(), tagsOf(payload).map((h) => "#" + h).join(" ")].filter(Boolean).join("\n\n");
 }
 
+// Teks siap-salin untuk "Siapkan posting": caption + hashtag, tanpa baris kosong berlebih.
+export function prepCopy(pack) {
+  if (!pack) return "";
+  const cap = String(pack.caption || "").trim();
+  const tags = tagsOf(pack).map((h) => "#" + h).join(" ");
+  return [cap, tags].filter(Boolean).join("\n\n");
+}
+
 // Aturan teks dan privasi. Pesannya sengaja identik dengan publishing/rules.cjs (bagian non-video).
 export function validateText(platform, payload = {}, account = {}, limits = null) {
   const L = limits?.[platform];
@@ -247,10 +255,38 @@ export function publishingHTML(it) {
   ${isDemo() ? `<p class="st-note"><b>Mode demo:</b> semuanya simulasi di browser. Tidak ada yang diposting ke platform mana pun.</p>` : ""}
   ${P.error ? `<p class="st-error" role="alert">${esc(P.error)}</p>` : ""}
   <ul class="st-checks">${checks.map(([ok, t]) => `<li class="${ok ? "ok" : ""}"><span aria-hidden="true">${ok ? "✓" : "○"}</span> ${esc(t)}</li>`).join("")}</ul>
+  ${prepHTML(it)}
   ${accountsHTML()}
   ${connected.length ? formHTML(it) : ""}
   ${jobsHTML(it)}
   ${manualHTML(it)}`;
+}
+
+function prepHTML(it) {
+  const pack = it.pipeline?.pack;
+  const text = prepCopy(pack);
+  const videoReady = Boolean(videoPath(it)) && !(isDemo() && !(it.pipeline?.render?.status === "done"));
+  return `<section class="prep-box" aria-labelledby="prep-h">
+    <h3 id="prep-h">Siapkan posting</h3>
+    <p class="st-note">Semua bahan untuk Instagram Reels dan TikTok dikumpulkan di sini. Unggah video ke kedua aplikasi dengan caption yang sama, lalu tandai di bawah.</p>
+    ${text
+      ? `<label class="field"><span>Caption dan hashtag (siap salin)</span><textarea rows="5" readonly data-prep-text>${esc(text)}</textarea></label>
+         <div class="st-opt-act"><button type="button" class="btn sm primary" data-pub="copy-prep">Salin caption dan hashtag</button></div>`
+      : `<p class="st-note">Buat caption dulu di langkah <b>Caption dan jadwal</b>.</p>`}
+    <ol class="prep-steps">
+      <li class="${videoReady ? "ok" : ""}">${videoReady ? "✓" : "○"} Video MP4 sudah diekspor di langkah <b>Animasi dan unduh</b>, lalu diunduh ke komputer atau HP.</li>
+      <li class="${text ? "ok" : ""}">${text ? "✓" : "○"} Caption dan hashtag siap disalin.</li>
+      <li>○ Unggah ke Instagram Reels dan TikTok dengan caption yang sama.</li>
+    </ol>
+    <div class="upload-cards" aria-label="Upload langsung">
+      ${[["instagram", "Instagram Reels"], ["tiktok", "TikTok"], ["youtube", "YouTube Shorts"]].map(([id, name]) => `<div class="up-card"><strong>${esc(name)}</strong><span class="muted">Menunggu izin developer</span><button type="button" class="btn sm" disabled>Upload langsung (belum aktif)</button></div>`).join("")}
+    </div>
+    <div class="st-opt-act">
+      <a class="btn sm" href="https://www.instagram.com/" target="_blank" rel="noopener">Buka Instagram</a>
+      <a class="btn sm" href="https://www.tiktok.com/upload" target="_blank" rel="noopener">Buka TikTok</a>
+    </div>
+    <p class="st-note">Posting langsung dari web ke kedua platform butuh izin developer dari Meta dan TikTok. Jalur ini belum memakai izin itu, jadi unggahnya tetap manual.</p>
+  </section>`;
 }
 
 function accountsHTML() {
@@ -526,6 +562,11 @@ async function onClick(e) {
       reset(it.id);
       load(it);
       ctx.repaint();
+    } else if (a === "copy-prep") {
+      const t = prepCopy(it.pipeline?.pack);
+      if (!t) throw new Error("Caption belum dibuat.");
+      await navigator.clipboard.writeText(t);
+      ctx.toast("Caption dan hashtag disalin");
     } else if (a === "connect-mock") {
       await store().connectMockAccount(b.dataset.platform);
       P.accounts = await store().listAccounts();

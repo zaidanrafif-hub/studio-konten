@@ -477,3 +477,23 @@ fieldset legend { padding: 0; margin-bottom: 8px; }
 
 .voice-box { margin: 4px 0 16px; padding: 12px 0 4px; border-top: 1px solid var(--line); }
 .voice-box h3 { margin: 0 0 4px; }
+
+/* Siapkan posting (Publikasi) */
+.prep-box { border: 1px solid var(--line, #2a2f3a); border-radius: 12px; padding: 14px 16px; margin: 14px 0; background: var(--surface, rgba(127,127,127,.06)); }
+.prep-box h3 { margin: 0 0 6px; }
+.prep-box textarea { width: 100%; font: inherit; }
+.prep-steps { margin: 10px 0; padding-left: 0; list-style: none; display: grid; gap: 6px; }
+.prep-steps li { display: block; }
+.prep-box a.btn { text-decoration: none; color: inherit; }
+.prep-steps li.ok { color: var(--ok, #2e9d5b); }
+.prep-box .st-opt-act { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+
+/* Sampah */
+.trash-list { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 10px; }
+.trash-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center; border: 1px solid var(--line, #2a2f3a); border-radius: 10px; padding: 10px 12px; }
+.trash-acts { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* Upload langsung (menunggu izin) */
+.upload-cards { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin: 10px 0; }
+.up-card { border: 1px dashed var(--line, #2a2f3a); border-radius: 10px; padding: 10px; display: grid; gap: 6px; }
+.dl-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }

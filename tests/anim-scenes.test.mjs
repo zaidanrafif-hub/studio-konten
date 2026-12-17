@@ -50,12 +50,12 @@ test("buildTimeline: total pas dengan durasi suara", () => {
 });
 
 test("buildTimeline tanpa suara memakai durasi per adegan", () => {
-  const tl = buildTimeline([{ seconds: 3, narration: "a" }, { seconds: 5, narration: "b" }], 0);
+  const tl = buildTimeline([{ seconds: 3, narration: "a" }, { seconds: 5, narration: "b" }], 0, 0.6, { ending: false });
   assert.equal(Math.round(tl.duration), 8);
 });
 
 test("sceneAt memilih adegan yang benar", () => {
-  const tl = buildTimeline([{ seconds: 3, narration: "a" }, { seconds: 3, narration: "b" }], 0);
+  const tl = buildTimeline([{ seconds: 3, narration: "a" }, { seconds: 3, narration: "b" }], 0, 0.6, { ending: false });
   assert.equal(sceneAt(tl, 1), 0);
   assert.equal(sceneAt(tl, 4), 1);
   assert.equal(sceneAt(tl, 99), 1);
@@ -77,4 +77,15 @@ test("chunkTimes menjumlahkan durasi tepat sama dengan waktu adegan", () => {
 
 test("WPS konsisten dengan agen", () => {
   assert.equal(WPS, 2.4);
+});
+
+test("adegan penutup otomatis ada di akhir dan bisa dimatikan", async () => {
+  const { buildTimeline: bt, endingScene: es, ENDING_TEXT: ET } = await import("../js/anim-scenes.js");
+  const on = bt([{ seconds: 3, narration: "a" }], 0);
+  assert.equal(on.scenes.length, 2);
+  assert.equal(on.scenes[1].caption, ET);
+  assert.ok(on.scenes[1].dur > 0);
+  const off = bt([{ seconds: 3, narration: "a" }], 0, 0.6, { ending: false });
+  assert.equal(off.scenes.length, 1);
+  assert.equal(es().bg, "abstrak");
 });

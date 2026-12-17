@@ -320,6 +320,29 @@ function tick(t, playing) {
 }
 
 // Buat suara lewat ElevenLabs, simpan salinannya, lalu pakai sebagai suara video.
+// Simpan video ke lokasi yang dipilih (File System Access API). Tanpa dukungan, pakai unduhan biasa.
+async function pickSave(r) {
+  if (!r) return ctx.toast("Ekspor video dulu.", "error");
+  const mime = r.ext === "mp4" ? "video/mp4" : "video/webm";
+  if (typeof window.showSaveFilePicker !== "function") {
+    const a = document.createElement("a");
+    a.href = r.url;
+    a.download = r.name;
+    a.click();
+    return;
+  }
+  try {
+    const handle = await window.showSaveFilePicker({ suggestedName: r.name, types: [{ description: "Video", accept: { [mime]: ["." + r.ext] } }] });
+    const blob = await (await fetch(r.url)).blob();
+    const w = await handle.createWritable();
+    await w.write(blob);
+    await w.close();
+    ctx.toast("Video disimpan.");
+  } catch (err) {
+    if (err?.name !== "AbortError") ctx.toast(ctx.errMsg(err), "error");
+  }
+}
+
 async function makeVoice() {
   const it = item();
   const p = it.pipeline;
@@ -332,14 +355,16 @@ async function makeVoice() {
   repaint();
   try {
     const v = p.voice || {};
-    const r = await callVoice(ctx.store, { contentId: it.id, text, voiceId: v.voiceId || undefined, style: v.style || "netral", speed: Number(v.speed) || 1 });
+    const provider = v.provider === "elevenlabs" ? "elevenlabs" : "gemini";
+    const r = await callVoice(ctx.store, { contentId: it.id, text, voiceId: v.voiceId || undefined, style: v.style || "netral", speed: Number(v.speed) || 1, provider, geminiVoice: v.geminiVoice || "Kore" });
     if (r.unavailable) {
       S.notes.voice = r.unavailable;
       return;
     }
     const url = await ctx.store.signedUrl(r.voice.path);
     const blob = await (await fetch(url)).blob();
-    const file = new File([blob], "suara-elevenlabs.mp3", { type: "audio/mpeg" });
+    const ext = String(r.voice.path).split(".").pop() || "mp3";
+    const file = new File([blob], `suara-${provider}.${ext}`, { type: ext === "wav" ? "audio/wav" : "audio/mpeg" });
     if (A.voiceUrl) URL.revokeObjectURL(A.voiceUrl);
     A.voiceFile = file;
     A.voiceUrl = URL.createObjectURL(file);
@@ -544,6 +569,9 @@ function panelScenes(it) {
   <div class="scenes">${scenes.map((s, i) => sceneCard(s, i, scenes.length)).join("")}</div>` : ""}`;
 }
 
+// Suara bawaan Gemini TTS yang didukung endpoint /api/voice.
+const GEMINI_VOICE_LIST = ["Kore", "Puck", "Charon", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr"];
+
 function panelAnimate(it) {
   const p = it.pipeline;
   const A = S.anim;
@@ -569,13 +597,14 @@ function panelAnimate(it) {
       <div class="voice-box">
         <h3>Suara narasi</h3>
         <p class="st-note">Buat suara dengan ElevenLabs dari naskah, atau pilih file suaramu sendiri di bawah.</p>
-        <label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>
+        <label class="field"><span>Mesin suara</span><select data-voice-opt="provider">${sel([{ id: "gemini", label: "Gemini TTS (Google)" }, { id: "elevenlabs", label: "ElevenLabs" }], p.voice?.provider === "elevenlabs" ? "elevenlabs" : "gemini")}</select></label>
+        ${p.voice?.provider === "elevenlabs" ? `<label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>` : `<label class="field"><span>Suara Gemini</span><select data-voice-opt="geminiVoice">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice || "Kore")}</select></label>`}
         <div class="st-grid sg-mini">
           <label class="field"><span>Gaya</span><select data-voice-opt="style">${sel([{ id: "netral", label: "Netral" }, { id: "ekspresif", label: "Ekspresif (nada lebih hidup)" }, { id: "tenang", label: "Tenang" }], p.voice?.style || "netral")}</select></label>
           <label class="field"><span>Kecepatan</span><select data-voice-opt="speed">${sel([{ id: 0.9, label: "Lambat (0.9x)" }, { id: 1, label: "Normal (1x)" }, { id: 1.1, label: "Cepat (1.1x)" }], Number(p.voice?.speed) || 1)}</select></label>
         </div>
         <div class="st-opt-act">
-          <button type="button" class="btn sm primary" data-st="anim-voice-ai"${S.running.has("voice") || A.exporting || ctx.store.mode === "demo" || !p.script?.text?.trim() ? " disabled" : ""}>${S.running.has("voice") ? "Membuat suara…" : "Buat suara dengan ElevenLabs"}</button>
+          <button type="button" class="btn sm primary" data-st="anim-voice-ai"${S.running.has("voice") || A.exporting || ctx.store.mode === "demo" || !p.script?.text?.trim() ? " disabled" : ""}>${S.running.has("voice") ? "Membuat suara…" : (p.voice?.provider === "elevenlabs" ? "Buat suara dengan ElevenLabs" : "Buat suara dengan Gemini")}</button>
         </div>
         ${ctx.store.mode === "demo" ? `<p class="st-note">Suara AI butuh Supabase dan kunci ElevenLabs di Vercel.</p>` : ""}
         ${S.errors.voice ? `<p class="st-error" role="alert">${esc(S.errors.voice)}</p>` : ""}${S.notes.voice ? `<p class="st-note">${esc(S.notes.voice)}</p>` : ""}
@@ -606,7 +635,8 @@ function panelAnimate(it) {
   ${S.errors.animate ? `<p class="st-error" role="alert">${esc(S.errors.animate)}</p>` : ""}${S.notes.animate ? `<p class="st-note">${esc(S.notes.animate)}</p>` : ""}
   ${r
     ? `<h3>Hasil</h3><video class="st-video" controls playsinline src="${esc(r.url)}"></video>
-       <p><a class="btn primary sm" href="${esc(r.url)}" download="${esc(r.name)}">Unduh ${esc(r.ext.toUpperCase())} (${formatBytes(r.size)})</a></p>
+       <p class="dl-row"><button type="button" class="btn primary sm" data-st="dl-pick">Simpan video…</button> <a class="btn sm" href="${esc(r.url)}" download="${esc(r.name)}">Unduh cepat ${esc(r.ext.toUpperCase())} (${formatBytes(r.size)})</a></p>
+       <p class="st-note">"Simpan video…" memberi pilihan folder dan nama file (Chrome dan Edge di komputer). Browser lain memakai unduhan biasa.</p>
        ${r.saved ? `<p class="st-note">Salinan juga tersimpan online (tersedia di Detail dan file serta Publikasi).</p>` : ""}
        ${r.hidden ? `<p class="st-note">Tab sempat disembunyikan saat merekam, jadi video bisa tersendat. Periksa hasilnya; kalau patah-patah, ekspor ulang dan biarkan tab terbuka.</p>` : ""}`
     : saved
@@ -819,6 +849,8 @@ async function onClick(e) {
     } catch (err) {
       ctx.toast(ctx.errMsg(err), "error");
     }
+  } else if (a === "dl-pick") {
+    await pickSave(S.anim.result);
   } else if (a === "copy-pack") {
     try {
       await navigator.clipboard.writeText(packText(p.pack));
