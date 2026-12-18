@@ -146,10 +146,16 @@ export function endingScene(seconds = 2.5) {
   return sanitizeScene({ narration: "", seconds, bg: "abstrak", emotion: "senang", action: "rayakan", prop: "tidak_ada", effect: "bintang", title: "Terima kasih", caption: ENDING_TEXT, highlight: ["Ikuti"] }, 999);
 }
 
+// Jika suara sudah ada, bobot tiap adegan mengikuti jumlah kata narasinya (bukan angka detik),
+// supaya adegan yang narasinya panjang mendapat waktu lebih lama dan tetap sejalan dengan suara.
 export function buildTimeline(scenes, voiceSec = 0, tail = 0.6, { ending = true } = {}) {
   const list = ending ? [...scenes, endingScene()] : scenes;
   scenes = list;
-  const base = scenes.map((s) => Math.max(0.5, Number(s.seconds) || 3));
+  const base = scenes.map((s) => {
+    const words = wordCount(s.narration || "");
+    if (voiceSec > 0 && words > 0) return Math.max(0.5, words / WPS);
+    return Math.max(0.5, Number(s.seconds) || 3);
+  });
   const sum = base.reduce((a, b) => a + b, 0) || 1;
   const target = voiceSec > 0 ? voiceSec + tail : sum;
   const k = target / sum;

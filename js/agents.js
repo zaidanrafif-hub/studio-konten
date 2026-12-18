@@ -44,9 +44,8 @@ export async function callVisuals(store, scenes) {
 
 export async function callVoice(store, payload) {
   if (store.mode === "demo") return { unavailable: "Suara butuh Supabase dan ELEVENLABS_API_KEY di Vercel." };
-  const { contentId, text, voiceId, style, speed, provider, geminiVoice, geminiVoice2, geminiStyle, dialog } = payload;
-  const res = await post(store, "/api/voice", { contentId, text, voiceId, style, speed, provider, geminiVoice, geminiVoice2, geminiStyle, dialog });
-  if (res.json.code === "BAD_DIALOG") throw new Error(res.json.error);
+  const { contentId, text, voiceId, style, speed, provider, geminiVoice, geminiStyle } = payload;
+  const res = await post(store, "/api/voice", { contentId, text, voiceId, style, speed, provider, geminiVoice, geminiStyle });
   if (res.ok) return { voice: res.json };
   if (res.json.code === "NO_VOICE_KEY") return { unavailable: "ELEVENLABS_API_KEY belum diisi di Vercel." };
   if (res.json.code === "NO_GEMINI_KEY") return { unavailable: "GEMINI_API_KEY belum diisi di Vercel." };

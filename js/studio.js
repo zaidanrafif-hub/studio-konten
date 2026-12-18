@@ -424,7 +424,7 @@ async function makeVoice() {
   try {
     const v = p.voice || {};
     const provider = v.provider === "elevenlabs" ? "elevenlabs" : "gemini";
-    const r = await callVoice(ctx.store, { contentId: it.id, text, voiceId: v.voiceId || undefined, style: v.style || "netral", speed: Number(v.speed) || 1, provider, geminiVoice: v.geminiVoice || "Kore", geminiVoice2: v.geminiVoice2 || "Puck", geminiStyle: v.geminiStyle || "", dialog: !!v.dialog });
+    const r = await callVoice(ctx.store, { contentId: it.id, text, voiceId: v.voiceId || undefined, style: v.style || "netral", speed: Number(v.speed) || 1, provider, geminiVoice: v.geminiVoice || "Kore", geminiStyle: v.geminiStyle || "" });
     if (r.unavailable) {
       S.notes.voice = r.unavailable;
       return;
@@ -669,10 +669,7 @@ function panelAnimate(it) {
         <h3>Suara narasi</h3>
         <p class="st-note">Buat suara dengan ElevenLabs dari naskah, atau pilih file suaramu sendiri di bawah.</p>
         <label class="field"><span>Mesin suara</span><select data-voice-opt="provider">${sel([{ id: "gemini", label: "Gemini TTS (Google)" }, { id: "elevenlabs", label: "ElevenLabs" }], p.voice?.provider === "elevenlabs" ? "elevenlabs" : "gemini")}</select></label>
-        ${p.voice?.provider === "elevenlabs" ? `<label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>` : `<label class="field"><span>${p.voice?.dialog ? "Suara pembicara 1" : "Suara Gemini"}</span><select data-voice-opt="geminiVoice">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice || "Kore")}</select></label>
-          ${p.voice?.dialog ? `<label class="field"><span>Suara pembicara 2</span><select data-voice-opt="geminiVoice2">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice2 || "Puck")}</select></label>` : ""}
-          <label class="field check"><input type="checkbox" data-voice-opt="dialog"${p.voice?.dialog ? " checked" : ""}> <span>Dua pembicara (dialog)</span></label>
-          <p class="st-note">Mode dialog: tulis tiap baris dengan format <b>Nama: kalimat</b>, misalnya <i>Budi: Harga naik lagi.</i> dan <i>Sari: Kenapa bisa begitu?</i></p>`}
+        ${p.voice?.provider === "elevenlabs" ? `<label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>` : `<label class="field"><span>Suara Gemini</span><select data-voice-opt="geminiVoice">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice || "Kore")}</select></label>`}
         <div class="st-grid sg-mini">
           <label class="field"><span>Gaya bicara</span><select data-voice-opt="style">${sel(p.voice?.provider === "elevenlabs" ? [{ id: "netral", label: "Netral" }, { id: "ekspresif", label: "Ekspresif (nada lebih hidup)" }, { id: "tenang", label: "Tenang" }] : GEMINI_STYLE_LIST, p.voice?.style || "netral")}</select></label>
           <label class="field"><span>Kecepatan</span><select data-voice-opt="speed">${sel([{ id: 0.9, label: "Lambat (0.9x)" }, { id: 1, label: "Normal (1x)" }, { id: 1.1, label: "Cepat (1.1x)" }], Number(p.voice?.speed) || 1)}</select></label>
@@ -1069,10 +1066,9 @@ async function onChange(e) {
     persist();
   } else if (t.dataset.voiceOpt) {
     const key = t.dataset.voiceOpt;
-    const val = key === "speed" ? Number(t.value) : key === "dialog" ? t.checked : t.value;
+    const val = key === "speed" ? Number(t.value) : t.value;
     p.voice = { ...p.voice, [key]: val };
     persist();
-    if (key === "dialog") repaint();
   } else if (t.dataset.animOpt) {
     p.anim = { ...p.anim, [t.dataset.animOpt]: t.dataset.animOpt === "musicVol" ? Number(t.value) : t.value };
     persist();

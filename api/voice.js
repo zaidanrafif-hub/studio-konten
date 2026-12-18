@@ -33,50 +33,17 @@ function cleanStyle(raw) {
   // Instruksi bebas dari pengguna: satu baris, maksimal 160 karakter.
   return String(raw || "").replace(/[\r\n]+/g, " ").trim().slice(0, 160);
 }
-// Mode dua pembicara: baris berformat "Nama: kalimat". Mengembalikan null jika formatnya tidak cocok.
-function parseDialog(text) {
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  const turns = [];
-  const names = [];
-  for (const l of lines) {
-    const m = l.match(/^([^:]{1,20}):\s*(.+)$/);
-    if (!m) return null;
-    const name = m[1].trim();
-    if (!names.includes(name)) names.push(name);
-    turns.push({ name, text: m[2].trim() });
-  }
-  if (names.length !== 2) return null;
-  return { names, lines: turns.map((t) => `${t.name}: ${t.text}`) };
-}
 async function geminiVoice(body, text, auth, speedNote) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return { status: 503, json: { error: "GEMINI_API_KEY belum diisi di Vercel.", code: "NO_GEMINI_KEY" } };
   const model = process.env.GEMINI_TTS_MODEL || "gemini-3.8-flash-lite-tts"; // mendukung Bahasa Indonesia
   const fallback = process.env.GEMINI_TTS_VOICE || "Kore";
   const voiceName = GEMINI_VOICES.has(body.geminiVoice) ? body.geminiVoice : fallback;
-  const voiceName2 = GEMINI_VOICES.has(body.geminiVoice2) ? body.geminiVoice2 : voiceName === "Puck" ? "Kore" : "Puck";
   const styleText = cleanStyle(body.geminiStyle) || GEMINI_STYLES[body.style] || GEMINI_STYLES.netral;
   const tone = `${styleText}${speedNote}`;
 
-  let prompt;
-  let speechConfig;
-  if (body.dialog) {
-    const d = parseDialog(text);
-    if (!d) return { status: 400, json: { error: "Mode dua pembicara: tulis setiap baris dengan format 'Nama: kalimat', dan pakai tepat dua nama berbeda.", code: "BAD_DIALOG" } };
-    if (d.names[0] === d.names[1]) return { status: 400, json: { error: "Dua pembicara harus punya nama berbeda.", code: "BAD_DIALOG" } };
-    prompt = `${tone}\n\n${d.lines.join("\n")}`;
-    speechConfig = {
-      multiSpeakerVoiceConfig: {
-        speakerVoiceConfigs: [
-          { speaker: d.names[0], voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
-          { speaker: d.names[1], voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceName2 } } },
-        ],
-      },
-    };
-  } else {
-    prompt = `${tone}\n\n${text}`;
-    speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName } } };
-  }
+  const prompt = `${tone}\n\n${text}`;
+  const speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName } } };
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "x-goog-api-key": key, "content-type": "application/json" },
@@ -102,7 +69,7 @@ async function geminiVoice(body, text, auth, speedNote) {
     body: wav,
   });
   if (!up.ok) return { status: 502, json: { error: `Gagal menyimpan suara: ${(await up.text()).slice(0, 200)}` } };
-  return { status: 200, json: { path, size: wav.length, provider: "gemini", voice: voiceName, voice2: body.dialog ? voiceName2 : undefined, dialog: !!body.dialog, model } };
+  return { status: 200, json: { path, size: wav.length, provider: "gemini", voice: voiceName, model } };
 }
 
 module.exports = async function handler(req, res) {

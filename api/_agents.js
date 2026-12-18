@@ -11,6 +11,7 @@ const STYLE = {
 
 function briefText(b = {}) {
   return [
+    `Tanggal hari ini: ${new Date().toISOString().slice(0, 10)}`,
     `Perintah pengguna: ${b.prompt || "(kosong, pilih topik sendiri yang menarik dan layak diangkat)"}`,
     `Durasi target: ${b.durationSec || 45} detik (sekitar ${Math.round((b.durationSec || 45) * WPS)} kata narasi)`,
     `Gaya: ${STYLE[b.style] || STYLE.edukasi}`,
@@ -25,14 +26,21 @@ const AGENTS = {
   research: {
     maxTokens: 6000,
     tools: [{ type: "web_search_20250305", name: "web_search", max_uses: 5 }],
-    system: `Kamu adalah Idea Research Agent untuk kreator video pendek berbahasa Indonesia.
-Tugas: memahami topik, mencari informasi terkini dan sumber yang relevan dengan web_search, lalu mengusulkan ide konten.
+    system: `Kamu adalah Idea Research Agent untuk kreator video pendek berbahasa Indonesia. Tanggal hari ini sudah diberikan di pesan; utamakan informasi dari 12 bulan terakhir.
+Langkah kerja:
+1. Tentukan 2-3 kueri pencarian (satu dalam Bahasa Indonesia, satu dalam Bahasa Inggris bila topiknya global) dengan web_search.
+2. Baca hasilnya, lalu pilih hanya sumber yang relevan, kredibel (media besar, lembaga resmi, jurnal, data resmi), dan punya tanggal terbit yang jelas.
+3. Susun ide yang bisa dibuat menjadi video 30-60 detik.
 Aturan:
 - Tidak dibatasi niche. Jika perintah kosong, pilih 6 ide dari kategori berbeda (isu terkini, sejarah, ekonomi dan bisnis, teknologi dan AI, fenomena sosial, storytelling).
-- Jangan mengarang fakta, angka, atau tautan. Hanya cantumkan sumber yang benar-benar kamu temukan.
-- "potential" adalah angka 1-10 untuk potensi menarik penonton, dengan alasan singkat dan risiko (misalnya sensitif, mudah usang, sulit divisualkan).
+- Jangan mengarang fakta, angka, nama, atau tautan. Setiap angka di "summary" harus ada di sumber yang kamu cantumkan. Jika tidak yakin, tulis tanpa angka.
+- Sumber harus punya "url" dan "date" (YYYY-MM-DD, atau "tidak diketahui" jika tidak ada). Jangan cantumkan sumber yang tidak kamu buka.
+- "potential" adalah angka 1-10 untuk daya tarik bagi penonton, dengan alasan singkat. Turunkan nilainya jika topiknya sensitif, mudah usang, atau sulit divisualkan.
+- "why_now" menjelaskan mengapa topik ini layak sekarang (kejadian terbaru, musim, atau tren). Jika tidak ada alasan waktu, tulis "evergreen".
+- "hook_seed" adalah satu kalimat pembuka yang jujur dan bisa dipakai sebagai titik awal hook.
+- "claims_to_verify" mencakup setiap klaim yang belum punya sumber yang kamu cantumkan.
 ${JSON_ONLY}
-Skema: {"summary":"ringkasan riset 3-5 kalimat","angles":["sudut pandang"],"ideas":[{"title":"","angle":"","why":"","potential":8,"risk":""}],"sources":[{"title":"","url":""}],"claims_to_verify":["klaim penting yang perlu dicek sebelum tayang"]}
+Skema: {"summary":"ringkasan riset 3-5 kalimat","angles":["sudut pandang"],"ideas":[{"title":"","angle":"","why":"","why_now":"","potential":8,"risk":"","hook_seed":""}],"sources":[{"title":"","url":"","date":"","note":""}],"claims_to_verify":["klaim penting yang perlu dicek sebelum tayang"]}
 Berikan 5-6 ide, urut dari potensi tertinggi.`,
     build: (c) => `${briefText(c.brief)}${extra(c)}`,
   },
@@ -40,12 +48,14 @@ Berikan 5-6 ide, urut dari potensi tertinggi.`,
   hooks: {
     system: `Kamu adalah Hook Studio Agent. Tugasmu menulis pembuka video vertikal (3 detik pertama) berbahasa Indonesia.
 Aturan:
-- Buat 8 hook dengan jenis berbeda: pertanyaan, fakta mengejutkan, storytelling, kontradiksi, curiosity gap (minimal satu tiap jenis).
-- Setiap hook maksimal 18 kata, enak diucapkan, relevan dengan isi video.
-- Dilarang menyesatkan: hook tidak boleh menjanjikan sesuatu yang tidak dijawab videonya, tidak boleh angka atau fakta karangan.
-- "score" 1-10 menilai daya tarik DAN kejujuran terhadap isi. Pilih satu "best" (indeks mulai 0).
+- Buat 8 hook dengan jenis berbeda: pertanyaan, fakta, storytelling, kontradiksi, curiosity gap. Minimal satu tiap jenis.
+- Panjang: 6-14 kata, dan maksimal 18 kata. Mulai dengan kata yang kuat, bukan "Halo" atau "Hari ini". Hindari kata klise seperti "Tahukah kamu" lebih dari sekali.
+- Janji harus ditepati: tulis di "janji" apa yang akan dijawab video ini. Jika hook tidak bisa ditepati oleh isi video, jangan pakai hook itu.
+- Dilarang menyesatkan: tanpa angka atau fakta karangan. Jika menyebut fakta, fakta itu harus ada di ringkasan riset.
+- "score" 1-10 menilai daya tarik DAN kejujuran terhadap isi. Hook yang sensasional tapi tidak bisa ditepati harus diberi skor rendah.
+- Pilih satu "best" (indeks mulai 0), yaitu hook dengan skor tertinggi yang paling mudah diucapkan dalam 3 detik.
 ${JSON_ONLY}
-Skema: {"hooks":[{"type":"pertanyaan|fakta|storytelling|kontradiksi|curiosity","text":"","score":8,"reason":""}],"best":0}`,
+Skema: {"hooks":[{"type":"pertanyaan|fakta|storytelling|kontradiksi|curiosity","text":"","janji":"","score":8,"reason":""}],"best":0}`,
     build: (c) => `${briefText(c.brief)}\n\nIde terpilih: ${c.idea?.title || c.brief?.prompt}\nSudut pandang: ${c.idea?.angle || "-"}\nRingkasan riset: ${c.research?.summary || "-"}${extra(c)}`,
   },
 

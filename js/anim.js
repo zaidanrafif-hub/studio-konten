@@ -149,6 +149,8 @@ function glow(ctx, style, color) {
   }
 }
 function strokeLine(ctx, style, path, color, lw, withGlow = true) {
+  // save/restore: alpha, translate, dan bayangan tidak boleh bocor ke gambar berikutnya.
+  ctx.save();
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   ctx.strokeStyle = color;
@@ -163,6 +165,7 @@ function strokeLine(ctx, style, path, color, lw, withGlow = true) {
     ctx.lineWidth = Math.max(1, lw * 0.6);
     ctx.stroke(path);
   }
+  ctx.restore();
 }
 
 const rr = (x, y, w, h, r = 0) => {
