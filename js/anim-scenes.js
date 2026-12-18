@@ -15,7 +15,7 @@ export const VOCAB = {
   prop: [["tidak_ada", "Tanpa benda"], ["ponsel", "Ponsel"], ["kertas", "Kertas"], ["buku", "Buku"], ["grafik_naik", "Grafik naik"], ["grafik_turun", "Grafik turun"], ["koin", "Koin"], ["lampu", "Lampu ide"], ["tanya", "Tanda tanya"], ["seru", "Tanda seru"]],
   camera: [["diam", "Diam"], ["zoom_masuk", "Zoom masuk"], ["zoom_keluar", "Zoom keluar"], ["geser", "Geser"]],
   effect: [["tidak_ada", "Tanpa efek"], ["hujan", "Hujan"], ["bintang", "Bintang"]],
-  style: [["flat", "Flat vector"], ["garis", "Garis neon"], ["papan", "Papan tulis"]],
+  style: [["flat", "Flat vector"], ["garis", "Garis neon"], ["papan", "Papan tulis"], ["pixel", "Pixel art"], ["komik", "Komik titik-titik"], ["lego", "LEGO (bata)"], ["3d", "3D lembut"]],
 };
 
 const ids = (k) => VOCAB[k].map((x) => x[0]);

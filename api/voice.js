@@ -15,21 +15,74 @@ function pcmToWav(pcm, rate = 24000) {
 }
 
 // Suara Gemini TTS. Nama model dan suara bisa diatur di Vercel (GEMINI_TTS_MODEL, GEMINI_TTS_VOICE).
-const GEMINI_VOICES = new Set(["Kore", "Puck", "Charon", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr"]);
+// 30 suara bawaan sesuai dokumentasi Gemini TTS.
+const GEMINI_VOICES = new Set(["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"]);
+// Gaya bicara: arahan bahasa alami yang ditaruh di depan naskah.
+const GEMINI_STYLES = {
+  netral: "Bicaralah dengan jelas dan natural.",
+  ceria: "Bicaralah dengan ceria dan ramah.",
+  tenang: "Bicaralah dengan tenang dan santai.",
+  serius: "Bicaralah dengan serius dan mantap, tanpa terlalu banyak emosi.",
+  semangat: "Bicaralah dengan penuh semangat dan energi tinggi.",
+  berbisik: "Bicaralah dengan suara pelan seperti berbisik.",
+  dongeng: "Bicaralah seperti sedang mendongeng untuk anak-anak, hangat dan ekspresif.",
+  berita: "Bicaralah seperti pembawa berita: jelas, formal, dan tegas.",
+  ekspresif: "Bicaralah dengan nada yang hidup dan ekspresif.",
+};
+function cleanStyle(raw) {
+  // Instruksi bebas dari pengguna: satu baris, maksimal 160 karakter.
+  return String(raw || "").replace(/[\r\n]+/g, " ").trim().slice(0, 160);
+}
+// Mode dua pembicara: baris berformat "Nama: kalimat". Mengembalikan null jika formatnya tidak cocok.
+function parseDialog(text) {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const turns = [];
+  const names = [];
+  for (const l of lines) {
+    const m = l.match(/^([^:]{1,20}):\s*(.+)$/);
+    if (!m) return null;
+    const name = m[1].trim();
+    if (!names.includes(name)) names.push(name);
+    turns.push({ name, text: m[2].trim() });
+  }
+  if (names.length !== 2) return null;
+  return { names, lines: turns.map((t) => `${t.name}: ${t.text}`) };
+}
 async function geminiVoice(body, text, auth, speedNote) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return { status: 503, json: { error: "GEMINI_API_KEY belum diisi di Vercel.", code: "NO_GEMINI_KEY" } };
-  const model = process.env.GEMINI_TTS_MODEL || "gemini-2.5-flash-preview-tts";
-  const voiceName = GEMINI_VOICES.has(body.geminiVoice) ? body.geminiVoice : process.env.GEMINI_TTS_VOICE || "Kore";
-  // Gaya bicara dikirim sebagai arahan di dalam naskah (Gemini membaca instruksi bahasa alami).
-  const style = { ekspresif: "Bicaralah dengan nada yang hidup dan ekspresif.", tenang: "Bicaralah dengan tenang dan santai.", netral: "Bicaralah dengan jelas dan natural." }[body.style] || "Bicaralah dengan jelas dan natural.";
-  const prompt = `${style}${speedNote}\n\n${text}`;
+  const model = process.env.GEMINI_TTS_MODEL || "gemini-3.8-flash-lite-tts"; // mendukung Bahasa Indonesia
+  const fallback = process.env.GEMINI_TTS_VOICE || "Kore";
+  const voiceName = GEMINI_VOICES.has(body.geminiVoice) ? body.geminiVoice : fallback;
+  const voiceName2 = GEMINI_VOICES.has(body.geminiVoice2) ? body.geminiVoice2 : voiceName === "Puck" ? "Kore" : "Puck";
+  const styleText = cleanStyle(body.geminiStyle) || GEMINI_STYLES[body.style] || GEMINI_STYLES.netral;
+  const tone = `${styleText}${speedNote}`;
+
+  let prompt;
+  let speechConfig;
+  if (body.dialog) {
+    const d = parseDialog(text);
+    if (!d) return { status: 400, json: { error: "Mode dua pembicara: tulis setiap baris dengan format 'Nama: kalimat', dan pakai tepat dua nama berbeda.", code: "BAD_DIALOG" } };
+    if (d.names[0] === d.names[1]) return { status: 400, json: { error: "Dua pembicara harus punya nama berbeda.", code: "BAD_DIALOG" } };
+    prompt = `${tone}\n\n${d.lines.join("\n")}`;
+    speechConfig = {
+      multiSpeakerVoiceConfig: {
+        speakerVoiceConfigs: [
+          { speaker: d.names[0], voiceConfig: { prebuiltVoiceConfig: { voiceName } } },
+          { speaker: d.names[1], voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceName2 } } },
+        ],
+      },
+    };
+  } else {
+    prompt = `${tone}\n\n${text}`;
+    speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName } } };
+  }
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",
     headers: { "x-goog-api-key": key, "content-type": "application/json" },
     body: JSON.stringify({
       contents: [{ parts: [{ text: prompt }] }],
-      generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName } } } },
+      generationConfig: { responseModalities: ["AUDIO"], speechConfig },
     }),
   });
   if (!r.ok) {
@@ -39,8 +92,9 @@ async function geminiVoice(body, text, auth, speedNote) {
   const data = await r.json().catch(() => ({}));
   const part = data?.candidates?.[0]?.content?.parts?.find((x) => x.inlineData?.data);
   if (!part) return { status: 502, json: { error: "Gemini TTS tidak mengembalikan audio." } };
-  const pcm = Buffer.from(part.inlineData.data, "base64");
-  const wav = pcmToWav(pcm, 24000);
+  // Permintaan biasa (unary) sudah mengembalikan WAV dengan header RIFF, jadi jangan dibungkus dua kali.
+  const raw = Buffer.from(part.inlineData.data, "base64");
+  const wav = raw.slice(0, 4).toString("ascii") === "RIFF" ? raw : pcmToWav(raw, 24000);
   const path = `${auth.user.id}/${body.contentId}/voice-${Date.now()}.wav`;
   const up = await sb(auth.token, `/storage/v1/object/konten-aset/${path}`, {
     method: "POST",
@@ -48,7 +102,7 @@ async function geminiVoice(body, text, auth, speedNote) {
     body: wav,
   });
   if (!up.ok) return { status: 502, json: { error: `Gagal menyimpan suara: ${(await up.text()).slice(0, 200)}` } };
-  return { status: 200, json: { path, size: wav.length, provider: "gemini", voice: voiceName, model } };
+  return { status: 200, json: { path, size: wav.length, provider: "gemini", voice: voiceName, voice2: body.dialog ? voiceName2 : undefined, dialog: !!body.dialog, model } };
 }
 
 module.exports = async function handler(req, res) {

@@ -50,7 +50,7 @@ const S = {
   auto: null,
   urls: {}, // url bertanda tangan untuk video tersimpan
   // Keadaan animasi (tidak disimpan ke database): pemutar, berkas suara/musik, hasil ekspor.
-  anim: { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false },
+  anim: { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false, photos: {}, saving: false, photosLoaded: false },
 };
 
 let ctx; // diisi oleh initStudio
@@ -79,6 +79,7 @@ export function initStudio(c) {
   new MutationObserver(() => {
     const cv = ctx.view.querySelector("#anim-canvas");
     if (cv !== S.anim.canvas) mountAnim(cv);
+    if (cv && !S.anim.photosLoaded) loadScenePhotos();
   }).observe(v, { childList: true, subtree: true });
   initPublishing({
     view: v,
@@ -270,10 +271,35 @@ function resetAnim() {
   const A = S.anim;
   A.player?.destroy();
   for (const u of [A.voiceUrl, A.musicUrl, A.result?.url]) if (u) URL.revokeObjectURL(u);
-  Object.assign(A, { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false });
+  for (const ph of Object.values(A.photos || {})) if (ph?.url) URL.revokeObjectURL(ph.url);
+  Object.assign(A, { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false, photos: {}, saving: false, photosLoaded: false });
 }
 
 const animOpts = (p) => ({ style: p.anim?.style || "flat", musicVol: Number(p.anim?.musicVol ?? 0.15) });
+
+// Foto adegan disimpan di penyimpanan (tanpa tabel baru) dan referensinya di pipeline.scenes[i].photo.
+async function loadScenePhotos() {
+  const A = S.anim;
+  const it = item();
+  if (!it || A.photosLoaded) return;
+  A.photosLoaded = true;
+  const list = it.pipeline?.scenes || [];
+  for (let i = 0; i < list.length; i++) {
+    const meta = list[i]?.photo;
+    if (!meta?.path || A.photos[i]) continue;
+    try {
+      const url = await ctx.store.fileUrl(meta);
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      A.photos[i] = { url, img, path: meta.path, file: null };
+    } catch {
+      /* foto tidak bisa dimuat; adegan tetap memakai karakter */
+    }
+  }
+  rebuildAnim(A.player?.t || 0);
+  repaint();
+}
 
 function mountAnim(cv) {
   const A = S.anim;
@@ -291,7 +317,7 @@ function rebuildAnim(keepT = 0) {
   const A = S.anim;
   const it = item();
   if (!A.player || !it) return;
-  const scenes = sanitizeScenes(it.pipeline.scenes || []);
+  const scenes = sanitizeScenes(it.pipeline.scenes || []).map((sc, i) => ({ ...sc, photo: A.photos[i]?.img || null }));
   if (!scenes.length) return;
   A.tl = makeTimeline(scenes, A.voiceDur || 0);
   const o = animOpts(it.pipeline);
@@ -309,6 +335,11 @@ function tick(t, playing) {
   const time = ctx.view.querySelector("#anim-time");
   const play = ctx.view.querySelector("#anim-play");
   if (seek && document.activeElement !== seek) seek.value = dur ? String(Math.round((t / dur) * 1000)) : "0";
+  const strip = ctx.view.querySelector("#tl-strip");
+  if (strip && A.tl) {
+    const cur = A.tl.scenes.findIndex((r) => t >= r.start && t < r.end + 1e-6);
+    strip.querySelectorAll(".tl-block").forEach((el, i) => el.classList.toggle("on", i === cur));
+  }
   if (time && time.dataset.v !== mmss(t)) {
     time.dataset.v = mmss(t);
     time.textContent = `${mmss(t)} / ${mmss(dur)}`;
@@ -319,7 +350,43 @@ function tick(t, playing) {
   }
 }
 
-// Buat suara lewat ElevenLabs, simpan salinannya, lalu pakai sebagai suara video.
+// Simpan hasil ekspor ke proyek yang dipilih. Berjalan di belakang: tombol dinonaktifkan selama proses.
+async function saveVideoTo() {
+  const A = S.anim;
+  const r = A.result;
+  const sel = ctx.view.querySelector("[data-save-target]");
+  const targetId = sel?.value || "";
+  if (!r?.blob) return ctx.toast("Ekspor video dulu.", "error");
+  if (!targetId) return ctx.toast("Pilih proyek tujuan dulu.", "error");
+  if (!ctx.store.canUpload) return ctx.toast("Simpan online butuh Supabase. Gunakan Unduh.", "error");
+  const target = ctx.byId(targetId);
+  if (!target) return ctx.toast("Proyek tujuan tidak ditemukan.", "error");
+  if (r.blob.size > MAX_FILE_MB * 1024 * 1024) {
+    S.notes.animate = `Video ${formatBytes(r.blob.size)} melebihi batas ${MAX_FILE_MB} MB, jadi tidak bisa disimpan online. Unduh file-nya.`;
+    return repaint();
+  }
+  A.saving = true;
+  S.notes.animate = `Menyimpan ke "${target.title}"…`;
+  repaint();
+  try {
+    const meta = await ctx.store.uploadFile(target, new File([r.blob], r.name, { type: r.blob.type || undefined }));
+    const render = { status: "done", path: meta.path, size: meta.size, ext: r.ext, at: new Date().toISOString() };
+    const row = await ctx.store.update(target.id, {
+      files: [...(target.files || []), meta],
+      pipeline: { ...(target.pipeline || {}), render },
+    });
+    ctx.mergeItem(row);
+    A.result = { ...r, saved: true, savedTo: target.title };
+    S.notes.animate = `Tersimpan ke proyek "${target.title}".`;
+    ctx.toast("Video tersimpan ke proyek.");
+  } catch (err) {
+    S.notes.animate = `Gagal menyimpan ke proyek: ${ctx.errMsg(err)} Unduh file-nya.`;
+  } finally {
+    A.saving = false;
+    repaint();
+  }
+}
+
 // Simpan video ke lokasi yang dipilih (File System Access API). Tanpa dukungan, pakai unduhan biasa.
 async function pickSave(r) {
   if (!r) return ctx.toast("Ekspor video dulu.", "error");
@@ -343,6 +410,7 @@ async function pickSave(r) {
   }
 }
 
+// Buat suara lewat ElevenLabs atau Gemini, simpan salinannya, lalu pakai sebagai suara video.
 async function makeVoice() {
   const it = item();
   const p = it.pipeline;
@@ -356,7 +424,7 @@ async function makeVoice() {
   try {
     const v = p.voice || {};
     const provider = v.provider === "elevenlabs" ? "elevenlabs" : "gemini";
-    const r = await callVoice(ctx.store, { contentId: it.id, text, voiceId: v.voiceId || undefined, style: v.style || "netral", speed: Number(v.speed) || 1, provider, geminiVoice: v.geminiVoice || "Kore" });
+    const r = await callVoice(ctx.store, { contentId: it.id, text, voiceId: v.voiceId || undefined, style: v.style || "netral", speed: Number(v.speed) || 1, provider, geminiVoice: v.geminiVoice || "Kore", geminiVoice2: v.geminiVoice2 || "Puck", geminiStyle: v.geminiStyle || "", dialog: !!v.dialog });
     if (r.unavailable) {
       S.notes.voice = r.unavailable;
       return;
@@ -417,21 +485,8 @@ async function exportAnim() {
     const slug = (it.title || "video").normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "video";
     A.result = { url: URL.createObjectURL(res.blob), ext: res.ext, size: res.blob.size, name: `${slug}.${res.ext}`, saved: false, hidden: A.hidden };
     p.anim = { ...p.anim, exported: true, at: new Date().toISOString() };
-    // Simpan salinan di penyimpanan Supabase supaya Publikasi dan "Detail dan file" bisa memakainya.
-    if (ctx.store.canUpload) {
-      if (res.blob.size > MAX_FILE_MB * 1024 * 1024) {
-        S.notes.animate = `Video ${formatBytes(res.blob.size)} melebihi batas ${MAX_FILE_MB} MB, jadi tidak disimpan online. Unduh file-nya.`;
-      } else {
-        try {
-          const meta = await ctx.store.uploadFile(it, new File([res.blob], A.result.name, { type: res.mime }));
-          A.result.saved = true;
-          p.render = { status: "done", path: meta.path, size: meta.size, ext: res.ext, at: new Date().toISOString() };
-          await persist({ files: [...(it.files || []), meta] });
-        } catch (err) {
-          S.notes.animate = `Video berhasil dibuat, tapi gagal disimpan online: ${ctx.errMsg(err)} Unduh file-nya.`;
-        }
-      }
-    }
+    // Ekspor TIDAK otomatis disimpan ke proyek. Kamu memilih proyek tujuan di bawah hasil.
+    A.result.blob = res.blob;
     await persist();
     ctx.toast("Video selesai. Klik Unduh.");
   } catch (err) {
@@ -570,7 +625,23 @@ function panelScenes(it) {
 }
 
 // Suara bawaan Gemini TTS yang didukung endpoint /api/voice.
-const GEMINI_VOICE_LIST = ["Kore", "Puck", "Charon", "Aoede", "Fenrir", "Leda", "Orus", "Zephyr"];
+const GEMINI_VOICE_LIST = ["Zephyr", "Puck", "Charon", "Kore", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe", "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib", "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima", "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"];
+const GEMINI_STYLE_LIST = [{ id: "netral", label: "Netral" }, { id: "ceria", label: "Ceria" }, { id: "tenang", label: "Tenang" }, { id: "serius", label: "Serius" }, { id: "semangat", label: "Semangat" }, { id: "berbisik", label: "Berbisik" }, { id: "dongeng", label: "Mendongeng" }, { id: "berita", label: "Pembawa berita" }];
+
+// Blok timeline: lebar proporsional terhadap durasi adegan.
+function timelineBlocks(scenes, tl) {
+  const total = tl?.duration || scenes.reduce((a, s) => a + (Number(s.seconds) || 3), 0) || 1;
+  return scenes.map((sc, i) => {
+    const row = tl?.scenes?.[i];
+    const dur = row ? row.dur : Number(sc.seconds) || 3;
+    const start = row ? row.start : scenes.slice(0, i).reduce((a, s) => a + (Number(s.seconds) || 3), 0);
+    const pct = Math.max(4, (dur / total) * 100);
+    return `<div class="tl-block" role="listitem" data-tl-seek="${start.toFixed(3)}" style="width:${pct.toFixed(2)}%" title="Adegan ${i + 1}: ${dur.toFixed(1)} detik">
+      <span class="tl-num">${i + 1}</span>
+      <label class="tl-dur"><span class="sr-only">Durasi adegan ${i + 1} (detik)</span><input type="number" min="2" max="10" step="0.5" value="${Number(sc.seconds || dur).toFixed(1)}" data-tl-dur="${i}"${S.anim.exporting ? " disabled" : ""}></label>
+    </div>`;
+  }).join("");
+}
 
 function panelAnimate(it) {
   const p = it.pipeline;
@@ -598,11 +669,15 @@ function panelAnimate(it) {
         <h3>Suara narasi</h3>
         <p class="st-note">Buat suara dengan ElevenLabs dari naskah, atau pilih file suaramu sendiri di bawah.</p>
         <label class="field"><span>Mesin suara</span><select data-voice-opt="provider">${sel([{ id: "gemini", label: "Gemini TTS (Google)" }, { id: "elevenlabs", label: "ElevenLabs" }], p.voice?.provider === "elevenlabs" ? "elevenlabs" : "gemini")}</select></label>
-        ${p.voice?.provider === "elevenlabs" ? `<label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>` : `<label class="field"><span>Suara Gemini</span><select data-voice-opt="geminiVoice">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice || "Kore")}</select></label>`}
+        ${p.voice?.provider === "elevenlabs" ? `<label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>` : `<label class="field"><span>${p.voice?.dialog ? "Suara pembicara 1" : "Suara Gemini"}</span><select data-voice-opt="geminiVoice">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice || "Kore")}</select></label>
+          ${p.voice?.dialog ? `<label class="field"><span>Suara pembicara 2</span><select data-voice-opt="geminiVoice2">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice2 || "Puck")}</select></label>` : ""}
+          <label class="field check"><input type="checkbox" data-voice-opt="dialog"${p.voice?.dialog ? " checked" : ""}> <span>Dua pembicara (dialog)</span></label>
+          <p class="st-note">Mode dialog: tulis tiap baris dengan format <b>Nama: kalimat</b>, misalnya <i>Budi: Harga naik lagi.</i> dan <i>Sari: Kenapa bisa begitu?</i></p>`}
         <div class="st-grid sg-mini">
-          <label class="field"><span>Gaya</span><select data-voice-opt="style">${sel([{ id: "netral", label: "Netral" }, { id: "ekspresif", label: "Ekspresif (nada lebih hidup)" }, { id: "tenang", label: "Tenang" }], p.voice?.style || "netral")}</select></label>
+          <label class="field"><span>Gaya bicara</span><select data-voice-opt="style">${sel(p.voice?.provider === "elevenlabs" ? [{ id: "netral", label: "Netral" }, { id: "ekspresif", label: "Ekspresif (nada lebih hidup)" }, { id: "tenang", label: "Tenang" }] : GEMINI_STYLE_LIST, p.voice?.style || "netral")}</select></label>
           <label class="field"><span>Kecepatan</span><select data-voice-opt="speed">${sel([{ id: 0.9, label: "Lambat (0.9x)" }, { id: 1, label: "Normal (1x)" }, { id: 1.1, label: "Cepat (1.1x)" }], Number(p.voice?.speed) || 1)}</select></label>
         </div>
+        ${p.voice?.provider === "elevenlabs" ? "" : `<label class="field"><span>Instruksi gaya sendiri (opsional)</span><input type="text" data-voice-opt="geminiStyle" maxlength="160" value="${esc(p.voice?.geminiStyle || "")}" placeholder="Contoh: bicara seperti guru yang sabar, sedikit tertawa"></label>`}
         <div class="st-opt-act">
           <button type="button" class="btn sm primary" data-st="anim-voice-ai"${S.running.has("voice") || A.exporting || ctx.store.mode === "demo" || !p.script?.text?.trim() ? " disabled" : ""}>${S.running.has("voice") ? "Membuat suara…" : (p.voice?.provider === "elevenlabs" ? "Buat suara dengan ElevenLabs" : "Buat suara dengan Gemini")}</button>
         </div>
@@ -632,12 +707,33 @@ function panelAnimate(it) {
       <button type="button" class="btn sm" data-st="dl-srt">Unduh subtitle (.srt)</button>
     </div>
   </div>
+  <h3>Timeline</h3>
+  <p class="st-note">Klik blok untuk melompat ke adegan itu. Ubah durasi per adegan (detik) untuk mengatur ritme video. Durasi juga mengikuti panjang suara bila ada.</p>
+  <div class="tl-strip" id="tl-strip" role="list">${timelineBlocks(scenes, A.tl)}</div>
+  <h3>Foto adegan (opsional)</h3>
+  <p class="st-note">Pasang foto di adegan tertentu. Foto akan bergerak pelan dan menjadi latar adegan itu, menggantikan karakter. Foto tidak tersimpan di proyek, jadi pasang ulang setelah membuka proyek lagi.</p>
+  <div class="photo-list">${scenes.map((sc, i) => {
+    const ph = A.photos[i];
+    return `<div class="photo-row"><span>Adegan ${i + 1}</span>${ph
+      ? `<img src="${esc(ph.url)}" alt="Foto adegan ${i + 1}" class="photo-thumb"><button type="button" class="btn sm" data-st="photo-clear" data-idx="${i}"${A.exporting ? " disabled" : ""}>Hapus foto</button>`
+      : `<input type="file" accept="image/*" data-photo="${i}"${A.exporting ? " disabled" : ""}>`}</div>`;
+  }).join("")}</div>
   ${S.errors.animate ? `<p class="st-error" role="alert">${esc(S.errors.animate)}</p>` : ""}${S.notes.animate ? `<p class="st-note">${esc(S.notes.animate)}</p>` : ""}
   ${r
     ? `<h3>Hasil</h3><video class="st-video" controls playsinline src="${esc(r.url)}"></video>
        <p class="dl-row"><button type="button" class="btn primary sm" data-st="dl-pick">Simpan video…</button> <a class="btn sm" href="${esc(r.url)}" download="${esc(r.name)}">Unduh cepat ${esc(r.ext.toUpperCase())} (${formatBytes(r.size)})</a></p>
        <p class="st-note">"Simpan video…" memberi pilihan folder dan nama file (Chrome dan Edge di komputer). Browser lain memakai unduhan biasa.</p>
-       ${r.saved ? `<p class="st-note">Salinan juga tersimpan online (tersedia di Detail dan file serta Publikasi).</p>` : ""}
+       ${r.saved ? `<p class="st-note">Tersimpan online di proyek: <b>${esc(r.savedTo || "")}</b>.</p>` : ""}
+       <div class="save-to">
+         <label class="field"><span>Simpan video ke proyek</span>
+           <select data-save-target>
+             <option value="">Jangan simpan (hanya unduh)</option>
+             ${(ctx.state.items || []).map((x) => `<option value="${esc(x.id)}">${esc(x.title || "Tanpa judul")} (${esc(x.status || "")})</option>`).join("")}
+           </select>
+         </label>
+         <button type="button" class="btn sm" data-st="anim-save-to"${A.saving ? " disabled" : ""}>${A.saving ? "Menyimpan…" : "Simpan ke proyek ini"}</button>
+         <p class="st-note">Ekspor tidak otomatis tersimpan. Pilih proyek tujuan lalu klik simpan. Penyimpanan berjalan di belakang, jadi kamu tetap bisa lanjut bekerja.</p>
+       </div>
        ${r.hidden ? `<p class="st-note">Tab sempat disembunyikan saat merekam, jadi video bisa tersendat. Periksa hasilnya; kalau patah-patah, ekspor ulang dan biarkan tab terbuka.</p>` : ""}`
     : saved
       ? S.urls.video
@@ -739,6 +835,16 @@ function renumber(list) {
 async function onClick(e) {
   const open = e.target.closest("[data-studio-open]");
   if (open && !e.target.closest("button")) return openStudio(open.dataset.studioOpen);
+  const tlBlock = e.target.closest("[data-tl-seek]");
+  if (tlBlock && !e.target.closest("input")) {
+    const A0 = S.anim;
+    if (A0.player && A0.tl) {
+      A0.player.pause();
+      A0.player.seek(Number(tlBlock.dataset.tlSeek));
+      tick(A0.player.t, false);
+    }
+    return;
+  }
   const b = e.target.closest("[data-st]");
   if (!b) return;
   const a = b.dataset.st;
@@ -849,6 +955,22 @@ async function onClick(e) {
     } catch (err) {
       ctx.toast(ctx.errMsg(err), "error");
     }
+  } else if (a === "photo-clear") {
+    const i = Number(b.dataset.idx);
+    const ph = S.anim.photos[i];
+    if (ph?.url) URL.revokeObjectURL(ph.url);
+    delete S.anim.photos[i];
+    const sc = item()?.pipeline?.scenes?.[i];
+    if (sc?.photo) {
+      const meta = sc.photo;
+      delete sc.photo;
+      await persist();
+      if (ctx.store.canUpload) await ctx.store.removeFile(meta).catch(() => {});
+    }
+    rebuildAnim(0);
+    repaint();
+  } else if (a === "anim-save-to") {
+    await saveVideoTo();
   } else if (a === "dl-pick") {
     await pickSave(S.anim.result);
   } else if (a === "copy-pack") {
@@ -880,6 +1002,41 @@ async function onChange(e) {
   if (!it || ctx.state.view !== "studio") return;
   const p = it.pipeline;
   const t = e.target;
+  if (t.dataset.tlDur !== undefined) {
+    const i = Number(t.dataset.tlDur);
+    const v = Math.min(10, Math.max(2, Number(t.value) || 3));
+    const sc = it.pipeline.scenes?.[i];
+    if (!sc) return;
+    sc.seconds = v;
+    await persist({ scenes: it.pipeline.scenes });
+    rebuildAnim(S.anim.player?.t || 0);
+    repaint();
+    return;
+  }
+  if (t.dataset.photo !== undefined && t.type === "file") {
+    const i = Number(t.dataset.photo);
+    const file = t.files?.[0];
+    if (!file) return;
+    try {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      S.anim.photos[i] = { file, url, img, path: "", file: null };
+      if (ctx.store.canUpload) {
+        const meta = await ctx.store.uploadFile(it, file);
+        S.anim.photos[i].path = meta.path;
+        it.pipeline.scenes[i].photo = meta;
+        await persist();
+      }
+      S.errors.animate = "";
+      rebuildAnim(0);
+    } catch {
+      S.errors.animate = "Foto tidak bisa dibaca. Pakai JPG, PNG, atau WebP.";
+    }
+    repaint();
+    return;
+  }
   if (t.dataset.brief) {
     p.brief = { durationSec: 45, style: "edukasi", ...p.brief };
     p.brief[t.dataset.brief] = t.dataset.brief === "durationSec" ? Number(t.value) : t.value.trim();
@@ -911,8 +1068,11 @@ async function onChange(e) {
     p.voice = { ...p.voice, voiceId: t.value.trim() };
     persist();
   } else if (t.dataset.voiceOpt) {
-    p.voice = { ...p.voice, [t.dataset.voiceOpt]: t.dataset.voiceOpt === "speed" ? Number(t.value) : t.value };
+    const key = t.dataset.voiceOpt;
+    const val = key === "speed" ? Number(t.value) : key === "dialog" ? t.checked : t.value;
+    p.voice = { ...p.voice, [key]: val };
     persist();
+    if (key === "dialog") repaint();
   } else if (t.dataset.animOpt) {
     p.anim = { ...p.anim, [t.dataset.animOpt]: t.dataset.animOpt === "musicVol" ? Number(t.value) : t.value };
     persist();

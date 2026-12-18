@@ -55,6 +55,12 @@ export const STYLES = {
     },
   },
 };
+// Gaya pixel dan komik memakai gaya flat sebagai dasar, lalu diberi efek pada seluruh frame (lihat drawFrame).
+STYLES.pixel = { ...STYLES.flat, post: "pixel", pixel: 8 };
+STYLES.komik = { ...STYLES.flat, post: "komik" };
+STYLES.lego = { ...STYLES.flat, post: "lego", cell: 24 };
+STYLES["3d"] = { ...STYLES.flat, post: "3d" };
+
 export const styleOf = (id) => STYLES[id] || STYLES.flat;
 
 // Perkakas menggambar yang tahu gaya aktif.
@@ -863,6 +869,26 @@ function drawTitle(ctx, kit, title, local) {
 // ---------------------------------------------------------------------------
 // Satu adegan dan satu frame
 // ---------------------------------------------------------------------------
+// Foto jadi video: foto mengisi layar dengan gerak pelan (Ken Burns), lalu diberi gelap tipis di bawah agar teks terbaca.
+function drawPhoto(ctx, sc, k) {
+  const img = sc.photo;
+  const fit = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+  const zoom = 1 + 0.12 * ease(k);
+  const dx = sc.camera === "geser" ? lerp(-60, 60, k) : 0;
+  ctx.save();
+  ctx.translate(W / 2 + dx, H / 2);
+  ctx.scale(fit * zoom, fit * zoom);
+  ctx.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
+  ctx.restore();
+  ctx.fillStyle = "rgba(0,0,0,0.12)";
+  ctx.fillRect(0, 0, W, H);
+  const g = ctx.createLinearGradient(0, H * 0.5, 0, H);
+  g.addColorStop(0, "rgba(0,0,0,0)");
+  g.addColorStop(1, "rgba(0,0,0,0.72)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
 function drawScene(ctx, kit, sc, local, idx) {
   const k = clamp(local / sc.dur, 0, 1);
   ctx.save();
@@ -875,6 +901,11 @@ function drawScene(ctx, kit, sc, local, idx) {
   ctx.translate(W / 2 + tx, H * 0.55);
   ctx.scale(zoom, zoom);
   ctx.translate(-W / 2, -H * 0.55);
+  if (sc.photo && sc.photo.naturalWidth) {
+    drawPhoto(ctx, sc, k);
+    ctx.restore();
+    return;
+  }
   boardBase(ctx, kit, local);
   const scroll = sc.action === "jalan" ? local * 190 : local * 18;
   (BGS[sc.bg] || BGS.abstrak)(ctx, kit, local, scroll, sc);
@@ -892,7 +923,125 @@ function kitFor(ctx, styleId) {
 }
 
 // Gambar satu frame pada waktu t. `tl` berasal dari buildTimeline().
+// Kanvas sementara untuk efek pasca (tidak dibuat ulang tiap frame).
+const post = { canvas: null, small: null, dots: null };
+function postCanvas(w, h) {
+  if (!post.canvas || post.canvas.width !== w || post.canvas.height !== h) {
+    post.canvas = document.createElement("canvas");
+    post.canvas.width = w;
+    post.canvas.height = h;
+  }
+  return post.canvas;
+}
+
+// Gaya LEGO: setiap sel diganti satu bata dengan tonjolan (stud) dan bayangan bawah.
+function drawLego(ctx, src, cell) {
+  const cols = Math.floor(W / cell);
+  const rows = Math.floor(H / cell);
+  if (!post.small || post.small.width !== cols || post.small.height !== rows) {
+    post.small = document.createElement("canvas");
+    post.small.width = cols;
+    post.small.height = rows;
+  }
+  const sc = post.small.getContext("2d", { willReadFrequently: true });
+  sc.imageSmoothingEnabled = true;
+  sc.drawImage(src, 0, 0, cols, rows);
+  const px = sc.getImageData(0, 0, cols, rows).data;
+  ctx.save();
+  ctx.fillStyle = "#15131c";
+  ctx.fillRect(0, 0, W, H);
+  const r = cell * 0.42;
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) {
+      const i = (y * cols + x) * 4;
+      const R = px[i], G = px[i + 1], B = px[i + 2];
+      const bx = x * cell + 1.5, by = y * cell + 1.5, bw = cell - 3, bh = cell - 3;
+      ctx.fillStyle = `rgb(${R * 0.62 | 0},${G * 0.62 | 0},${B * 0.62 | 0})`;
+      ctx.fillRect(bx, by + bh * 0.82, bw, bh * 0.18);
+      ctx.fillStyle = `rgb(${R},${G},${B})`;
+      ctx.fillRect(bx, by, bw, bh * 0.84);
+      ctx.fillStyle = `rgba(255,255,255,0.22)`;
+      ctx.fillRect(bx, by, bw, 2);
+      ctx.beginPath();
+      ctx.arc(x * cell + cell / 2, y * cell + cell * 0.36, r * 0.55, 0, Math.PI * 2);
+      ctx.fillStyle = `rgb(${Math.min(255, R * 1.08 + 12) | 0},${Math.min(255, G * 1.08 + 12) | 0},${Math.min(255, B * 1.08 + 12) | 0})`;
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 export function drawFrame(ctx, tl, t, styleId = "flat") {
+  const st = styleOf(styleId);
+  if (!st.post) return drawFrameRaw(ctx, tl, t, styleId);
+  const src = postCanvas(W, H);
+  const sctx = src.getContext("2d");
+  drawFrameRaw(sctx, tl, t, styleId);
+  if (st.post === "pixel") {
+    // Turunkan resolusi lalu perbesar tanpa penghalusan: hasilnya blok-blok pixel.
+    const f = st.pixel || 8;
+    const sw = Math.round(W / f);
+    const sh = Math.round(H / f);
+    if (!post.small || post.small.width !== sw || post.small.height !== sh) {
+      post.small = document.createElement("canvas");
+      post.small.width = sw;
+      post.small.height = sh;
+    }
+    const small = post.small.getContext("2d");
+    small.imageSmoothingEnabled = true;
+    small.drawImage(src, 0, 0, sw, sh);
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(post.small, 0, 0, sw, sh, 0, 0, W, H);
+    ctx.restore();
+    return;
+  }
+  if (st.post === "lego") {
+    drawLego(ctx, src, st.cell || 24);
+    return;
+  }
+  if (st.post === "3d") {
+    // Pencahayaan lembut: sorotan dari kiri atas, bayangan di tepi bawah. Bukan model 3D sungguhan.
+    ctx.save();
+    ctx.filter = "contrast(1.08) saturate(1.15)";
+    ctx.drawImage(src, 0, 0);
+    ctx.filter = "none";
+    const hi = ctx.createRadialGradient(W * 0.28, H * 0.22, 40, W * 0.28, H * 0.22, H * 0.7);
+    hi.addColorStop(0, "rgba(255,255,255,0.22)");
+    hi.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = hi;
+    ctx.fillRect(0, 0, W, H);
+    const sh = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 0.85);
+    sh.addColorStop(0, "rgba(0,0,0,0)");
+    sh.addColorStop(1, "rgba(0,0,0,0.38)");
+    ctx.fillStyle = sh;
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+    return;
+  }
+  // Komik: warna lebih tegas, lalu pola titik halftone di atasnya.
+  ctx.save();
+  ctx.filter = "contrast(1.18) saturate(1.35)";
+  ctx.drawImage(src, 0, 0);
+  ctx.filter = "none";
+  if (!post.dots) {
+    const d = document.createElement("canvas");
+    d.width = 14;
+    d.height = 14;
+    const dc = d.getContext("2d");
+    dc.fillStyle = "rgba(0,0,0,0.22)";
+    dc.beginPath();
+    dc.arc(7, 7, 3.2, 0, Math.PI * 2);
+    dc.fill();
+    post.dots = ctx.createPattern(d, "repeat");
+  }
+  ctx.globalCompositeOperation = "multiply";
+  ctx.fillStyle = post.dots;
+  ctx.fillRect(0, 0, W, H);
+  ctx.restore();
+}
+
+function drawFrameRaw(ctx, tl, t, styleId = "flat") {
   const kit = kitFor(ctx, styleId);
   const i = sceneAt(tl, t);
   const sc = tl.scenes[i];
