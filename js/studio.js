@@ -4,14 +4,36 @@
 import { callAgent, callVoice } from "./agents.js";
 import { initPublishing, publishingHTML, onPublishOpened } from "./publishing.js";
 import { esc, platformOf, PLATFORMS, STAGES, todayStr, fmtShort, stageIndex, blankItem, MAX_FILE_MB, formatBytes } from "./model.js";
-import { VOCAB, WPS, sanitizeScene, sanitizeScenes, autoScenes, wordCount, buildSrt, buildPlainSubtitle } from "./anim-scenes.js";
+import { VOCAB, WPS, sanitizeScene, sanitizeScenes, autoScenes, wordCount, buildSrt, buildPlainSubtitle, buildTimeline, speechFlags, sceneTiming } from "./anim-scenes.js";
 import { Player, exportVideo, canExport, pickMime, audioDuration, makeTimeline, preloadFonts } from "./anim.js";
 
-const subtitleFiles = (p, voiceDur) => {
+const subtitleFiles = (p, voiceDur, an) => {
   const scenes = sanitizeScenes(p.scenes || []);
-  const tl = makeTimeline(scenes, voiceDur || 0);
+  const tm = sceneTiming(an, scenes.map((s) => s.narration || ""));
+  const tl = buildTimeline(scenes, voiceDur || 0, 0.6, { cuts: tm?.cuts ?? null, wt: tm?.wt ?? null });
   return { srt: buildSrt(tl), plain: buildPlainSubtitle(scenes) };
 };
+
+// Analisis sinyal suara (dekode sekali): bagian yang ada suaranya, untuk sinkron adegan.
+async function analyzeVoice(file) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  const ac = new Ctx();
+  try {
+    const buf = await ac.decodeAudioData(await file.arrayBuffer());
+    const len = buf.length;
+    const mono = new Float32Array(len);
+    for (let c = 0; c < buf.numberOfChannels; c++) {
+      const d = buf.getChannelData(c);
+      for (let i = 0; i < len; i++) mono[i] += d[i] / buf.numberOfChannels;
+    }
+    return speechFlags(mono, buf.sampleRate);
+  } catch {
+    return null;
+  } finally {
+    ac.close();
+  }
+}
 
 export const STEPS = [
   { id: "brief", label: "Brief" },
@@ -50,7 +72,7 @@ const S = {
   auto: null,
   urls: {}, // url bertanda tangan untuk video tersimpan
   // Keadaan animasi (tidak disimpan ke database): pemutar, berkas suara/musik, hasil ekspor.
-  anim: { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false, photos: {}, saving: false, photosLoaded: false },
+  anim: { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, voiceAn: null, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false, photos: {}, saving: false, photosLoaded: false },
 };
 
 let ctx; // diisi oleh initStudio
@@ -272,7 +294,7 @@ function resetAnim() {
   A.player?.destroy();
   for (const u of [A.voiceUrl, A.musicUrl, A.result?.url]) if (u) URL.revokeObjectURL(u);
   for (const ph of Object.values(A.photos || {})) if (ph?.url) URL.revokeObjectURL(ph.url);
-  Object.assign(A, { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false, photos: {}, saving: false, photosLoaded: false });
+  Object.assign(A, { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, voiceAn: null, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false, photos: {}, saving: false, photosLoaded: false });
 }
 
 const animOpts = (p) => ({ style: p.anim?.style || "flat", musicVol: Number(p.anim?.musicVol ?? 0.15) });
@@ -319,7 +341,8 @@ function rebuildAnim(keepT = 0) {
   if (!A.player || !it) return;
   const scenes = sanitizeScenes(it.pipeline.scenes || []).map((sc, i) => ({ ...sc, photo: A.photos[i]?.img || null }));
   if (!scenes.length) return;
-  A.tl = makeTimeline(scenes, A.voiceDur || 0);
+  const tm = sceneTiming(A.voiceAn, scenes.map((s) => s.narration || ""));
+  A.tl = buildTimeline(scenes, A.voiceDur || 0, 0.6, { cuts: tm?.cuts ?? null, wt: tm?.wt ?? null });
   const o = animOpts(it.pipeline);
   A.player.setup(A.tl, o.style, A.voiceUrl, A.musicUrl, o.musicVol);
   if (keepT) A.player.seek(Math.min(keepT, A.tl.duration - 0.01));
@@ -437,6 +460,7 @@ async function makeVoice() {
     A.voiceFile = file;
     A.voiceUrl = URL.createObjectURL(file);
     A.voiceDur = await audioDuration(file);
+    A.voiceAn = await analyzeVoice(file);
     p.voice = { ...v, path: r.voice.path, at: new Date().toISOString() };
     await persist();
     rebuildAnim(S.anim.player?.t || 0);
@@ -910,7 +934,7 @@ async function onClick(e) {
     if (!pl) return;
     pl.playing ? pl.pause() : pl.play();
   } else if (a === "copy-srt" || a === "copy-plain" || a === "dl-srt") {
-    const f = subtitleFiles(p, S.anim.voiceDur);
+    const f = subtitleFiles(p, S.anim.voiceDur, S.anim.voiceAn);
     if (!f.plain.trim()) return ctx.toast("Naskah kosong. Buat adegan dulu.", "error");
     const text = a === "copy-plain" ? f.plain : f.srt;
     if (a === "dl-srt") {
@@ -943,7 +967,7 @@ async function onClick(e) {
     if (A[k + "Url"]) URL.revokeObjectURL(A[k + "Url"]);
     A[k + "File"] = null;
     A[k + "Url"] = "";
-    if (k === "voice") A.voiceDur = 0;
+    if (k === "voice") { A.voiceDur = 0; A.voiceAn = null; }
     repaint();
   } else if (a === "load-video") {
     try {
@@ -1084,7 +1108,7 @@ async function onChange(e) {
     if (A[kind + "Url"]) URL.revokeObjectURL(A[kind + "Url"]);
     A[kind + "File"] = f;
     A[kind + "Url"] = URL.createObjectURL(f);
-    if (kind === "voice") A.voiceDur = dur;
+    if (kind === "voice") { A.voiceDur = dur; A.voiceAn = await analyzeVoice(f); }
     repaint();
   } else if (t.dataset.pack) {
     if (t.dataset.pack === "hashtags") p.pack.hashtags = t.value.split(/\s+/).map((h) => h.replace(/^#/, "")).filter(Boolean);

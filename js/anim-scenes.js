@@ -148,8 +148,26 @@ export function endingScene(seconds = 2.5) {
 
 // Jika suara sudah ada, bobot tiap adegan mengikuti jumlah kata narasinya (bukan angka detik),
 // supaya adegan yang narasinya panjang mendapat waktu lebih lama dan tetap sejalan dengan suara.
-export function buildTimeline(scenes, voiceSec = 0, tail = 0.6, { ending = true } = {}) {
+export function buildTimeline(scenes, voiceSec = 0, tail = 0.6, { ending = true, cuts = null, wt = null } = {}) {
   const list = ending ? [...scenes, endingScene()] : scenes;
+  if (voiceSec > 0 && cuts && cuts.length === scenes.length) {
+    // Titik mulai dari analisis suara: tiap adegan mulai saat kalimatnya mulai diucapkan.
+    const n = scenes.length;
+    const end = voiceSec + tail;
+    const dur = scenes.map((_, i) => Math.max(0.3, (i + 1 < n ? cuts[i + 1] : end) - cuts[i]));
+    let t = 0;
+    const out = scenes.map((s, i) => {
+      const row = { ...s, start: t, end: t + dur[i], dur: dur[i], wt: wt ? wt[i] : undefined };
+      t += dur[i];
+      return row;
+    });
+    if (ending) {
+      const e = endingScene();
+      out.push({ ...e, start: t, end: t + e.seconds, dur: e.seconds });
+      t += e.seconds;
+    }
+    return { scenes: out, duration: t };
+  }
   scenes = list;
   const base = scenes.map((s) => {
     const words = wordCount(s.narration || "");
@@ -194,6 +212,22 @@ export function captionChunks(text, highlight = [], maxWords = 5) {
 export function chunkTimes(scene, dur) {
   const text = scene.caption || scene.narration;
   const chunks = captionChunks(text, scene.highlight || []);
+  if (scene.wt && scene.wt.length && scene.start !== undefined) {
+    // Waktu dari suara: tiap potongan mulai saat kata pertamanya mulai diucapkan.
+    const capWords = chunks.reduce((a, c) => a + c.words.length, 0) || 1;
+    const starts = [];
+    let wi = 0;
+    for (const c of chunks) {
+      const j = Math.min(scene.wt.length - 1, Math.round((wi * scene.wt.length) / capWords));
+      starts.push(Math.min(dur, Math.max(0, scene.wt[j] - scene.start)));
+      wi += c.words.length;
+    }
+    return chunks.map((c, i) => {
+      const st = starts[i];
+      const en = i + 1 < chunks.length ? Math.max(st + 0.2, starts[i + 1]) : dur;
+      return { ...c, start: st, end: en };
+    });
+  }
   const total = chunks.reduce((a, c) => a + c.text.length + 4, 0) || 1;
   let t = 0;
   return chunks.map((c) => {
@@ -238,4 +272,95 @@ export function buildSrt(tl) {
 // Teks biasa per adegan, untuk ditempel di tempat lain.
 export function buildPlainSubtitle(scenes) {
   return scenes.map((s) => (s.caption || s.narration)).join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Sinkron suara dengan adegan: deteksi bagian yang ada suaranya dari sinyal audio,
+// lalu tentukan titik mulai tiap adegan berdasarkan porsi kata dan jeda terdekat.
+// ---------------------------------------------------------------------------
+// samples: kanal mono Float32Array. Mengembalikan { flags: Uint8Array (1 = ada suara), frameMs }.
+export function speechFlags(samples, sr, frameMs = 20) {
+  const n = Math.max(1, Math.floor((sr * frameMs) / 1000));
+  const frames = Math.floor(samples.length / n);
+  const rms = new Float32Array(frames);
+  for (let f = 0; f < frames; f++) {
+    let sum = 0;
+    const off = f * n;
+    for (let i = 0; i < n; i++) sum += samples[off + i] * samples[off + i];
+    rms[f] = Math.sqrt(sum / n);
+  }
+  const sorted = Float32Array.from(rms).sort();
+  const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
+  const thr = Math.max(0.002, p95 * 0.15);
+  const flags = new Uint8Array(frames);
+  for (let f = 0; f < frames; f++) flags[f] = rms[f] > thr ? 1 : 0;
+  // Tutup celah sangat pendek (di dalam satu kata) agar tidak dianggap jeda.
+  let run = 0;
+  for (let f = 0; f <= frames; f++) {
+    if (f < frames && !flags[f]) { run++; continue; }
+    if (run > 0 && run <= 3 && f - run - 1 >= 0 && flags[f - run - 1] && f < frames) for (let k = f - run; k < f; k++) flags[k] = 1;
+    run = 0;
+  }
+  return { flags, frameMs };
+}
+
+// Cari frame sunyi terdekat dari f (maks. radius frame).
+function snapToSilence(flags, f, radius) {
+  if (f <= 0 || f >= flags.length) return Math.min(Math.max(f, 0), flags.length);
+  for (let d = 0; d <= radius; d++) {
+    for (const g of [f - d, f + d]) if (g > 0 && g < flags.length && !flags[g]) return g;
+  }
+  return f;
+}
+
+// Titik mulai (detik) tiap adegan. narrations: teks narasi tiap adegan (urutan sama dengan adegan).
+// Mengembalikan null jika tidak ada suara atau tidak ada kata, sehingga pemanggil memakai durasi biasa.
+export function sceneCuts(an, narrations, snapSec = 0.6) {
+  if (!an || !an.flags?.length || !narrations?.length) return null;
+  const words = narrations.map(wordCount);
+  const total = words.reduce((a, b) => a + b, 0);
+  const speech = [];
+  for (let f = 0; f < an.flags.length; f++) if (an.flags[f]) speech.push(f);
+  const S = speech.length;
+  if (!S || !total) return null;
+  const fm = an.frameMs / 1000;
+  const radius = Math.round(snapSec / fm);
+  const cuts = [0];
+  let acc = 0;
+  for (let i = 0; i < narrations.length - 1; i++) {
+    acc += words[i];
+    const k = Math.round((acc / total) * S);
+    const raw = k <= 0 ? 0 : speech[Math.min(S - 1, k - 1)] + 1;
+    const f = snapToSilence(an.flags, raw, radius);
+    cuts.push(Math.max(cuts[cuts.length - 1], f * fm));
+  }
+  return cuts;
+}
+
+// Waktu tiap kata (detik) dari sinyal suara: kata ke-k mendapat frame bicara ke-(k*S/N).
+// Jeda diabaikan, jadi kata mengikuti ritme bicara yang sebenarnya, bukan jumlah huruf.
+export function wordTimes(an, narrations) {
+  if (!an || !an.flags?.length || !narrations?.length) return null;
+  const words = narrations.map(wordCount);
+  const N = words.reduce((a, b) => a + b, 0);
+  const speech = [];
+  for (let f = 0; f < an.flags.length; f++) if (an.flags[f]) speech.push(f);
+  const S = speech.length;
+  if (!S || !N) return null;
+  const fm = an.frameMs / 1000;
+  const wt = [];
+  let k = 0;
+  for (const cnt of words) {
+    const arr = [];
+    for (let w = 0; w < cnt; w++, k++) arr.push(speech[Math.min(S - 1, Math.floor((k * S) / N))] * fm);
+    wt.push(arr);
+  }
+  return wt;
+}
+
+// Gabungan: titik potong adegan dan waktu kata. Dipakai timeline, subtitel, dan ekspor.
+export function sceneTiming(an, narrations, snapSec = 0.6) {
+  const cuts = sceneCuts(an, narrations, snapSec);
+  if (!cuts) return null;
+  return { cuts, wt: wordTimes(an, narrations) };
 }
