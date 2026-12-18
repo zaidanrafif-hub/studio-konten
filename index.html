@@ -31,14 +31,24 @@
         <label class="field"><span>Email</span>
           <input type="email" name="email" required autocomplete="email" inputmode="email">
         </label>
-        <label class="field"><span>Kata sandi</span>
-          <input type="password" name="password" required minlength="6" autocomplete="current-password">
+        <label class="field" id="auth-username-field" hidden><span>Username</span>
+          <input type="text" name="username" minlength="3" maxlength="30" autocomplete="username" placeholder="contoh: dinda_konten">
+          <small class="muted">3–30 karakter: huruf, angka, titik, atau garis bawah.</small>
+        </label>
+        <label class="field" id="auth-password-field"><span>Kata sandi</span>
+          <span class="pw-row">
+            <input type="password" name="password" minlength="6" autocomplete="current-password">
+            <button type="button" class="link" id="pw-toggle" aria-pressed="false">Tampilkan</button>
+          </span>
         </label>
         <p id="auth-msg" class="auth-msg" role="alert"></p>
         <button type="submit" id="auth-submit" class="btn primary">Masuk</button>
         <p class="auth-switch">
           <span id="auth-switch-text">Belum punya akun?</span>
           <button type="button" id="auth-switch" class="link">Daftar</button>
+        </p>
+        <p class="auth-switch" id="auth-forgot-row">
+          <button type="button" id="auth-forgot" class="link">Lupa kata sandi?</button>
         </p>
       </form>
     </div>
@@ -60,7 +70,8 @@
       </nav>
       <div class="who">
         <span id="mode-badge" class="badge" hidden>Mode demo</span>
-        <span id="user-email" class="user-email"></span>
+        <span id="user-name" class="user-email"></span>
+        <button type="button" id="account-btn" class="btn sm" hidden>Akun</button>
         <button type="button" id="logout" class="btn sm" hidden>Keluar</button>
       </div>
     </header>
@@ -102,5 +113,36 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script type="module" src="js/app.js"></script>
+
+  <dialog id="account-dlg" class="account-dlg" aria-labelledby="acc-h">
+    <form method="dialog" class="acc-close"><button class="btn sm" aria-label="Tutup">Tutup</button></form>
+    <h2 id="acc-h">Akun</h2>
+    <p class="muted" id="acc-email"></p>
+
+    <form id="acc-user-form" class="acc-form" novalidate>
+      <h3>Ganti username</h3>
+      <label class="field"><span>Username baru</span>
+        <input type="text" name="username" minlength="3" maxlength="30" autocomplete="username" required>
+      </label>
+      <button type="submit" class="btn sm primary">Simpan username</button>
+    </form>
+
+    <form id="acc-pass-form" class="acc-form" novalidate>
+      <h3>Ganti kata sandi</h3>
+      <label class="field"><span>Kata sandi baru</span>
+        <span class="pw-row">
+          <input type="password" name="password" minlength="6" autocomplete="new-password" required>
+          <button type="button" class="link pw-toggle-acc" aria-pressed="false">Tampilkan</button>
+        </span>
+      </label>
+      <label class="field"><span>Ulangi kata sandi baru</span>
+        <input type="password" name="confirm" minlength="6" autocomplete="new-password" required>
+      </label>
+      <button type="submit" class="btn sm primary">Ganti kata sandi</button>
+    </form>
+
+    <p id="acc-msg" class="auth-msg" role="alert"></p>
+    <button type="button" id="acc-logout" class="btn sm danger">Keluar dari akun</button>
+  </dialog>
 </body>
 </html>

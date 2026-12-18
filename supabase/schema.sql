@@ -20,6 +20,7 @@ create table if not exists public.contents (
   checklist    jsonb not null default '[]'::jsonb,   -- [{ "t": "Tulis naskah", "done": true }]
   files        jsonb not null default '[]'::jsonb,   -- [{ "name", "path", "size", "type" }]
   created_at   timestamptz not null default now(),
+  deleted_at   timestamptz,                              -- sampah: diisi saat dihapus sementara
   updated_at   timestamptz not null default now()
 );
 

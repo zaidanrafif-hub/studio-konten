@@ -497,3 +497,13 @@ fieldset legend { padding: 0; margin-bottom: 8px; }
 .upload-cards { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); margin: 10px 0; }
 .up-card { border: 1px dashed var(--line, #2a2f3a); border-radius: 10px; padding: 10px; display: grid; gap: 6px; }
 .dl-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+/* Akun dan kata sandi */
+.pw-row { display: flex; gap: 8px; align-items: center; }
+.pw-row input { flex: 1; min-width: 0; }
+.account-dlg { max-width: 420px; width: calc(100% - 32px); border: 1px solid var(--line, #2a2f3a); border-radius: 14px; padding: 18px; }
+.account-dlg::backdrop { background: rgba(0,0,0,.45); }
+.acc-close { display: flex; justify-content: flex-end; }
+.acc-form { display: grid; gap: 10px; margin: 14px 0; padding-top: 12px; border-top: 1px solid var(--line, #2a2f3a); }
+.acc-form h3 { margin: 0; }
+.auth-msg.ok { color: var(--ok, #2e9d5b); }

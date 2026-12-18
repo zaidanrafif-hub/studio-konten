@@ -716,6 +716,60 @@ $("#f-platform").addEventListener("change", (e) => {
 });
 $("#logout").addEventListener("click", () => state.store.signOut());
 
+// ---- Akun: nama tampilan, ganti username, ganti kata sandi ----
+function displayName(user) {
+  return user?.user_metadata?.username || (user?.email || "").split("@")[0] || "";
+}
+
+function accountMessage(text, ok = false) {
+  const m = $("#acc-msg");
+  m.textContent = text;
+  m.classList.toggle("ok", ok);
+}
+
+$("#account-btn").addEventListener("click", async () => {
+  const user = await state.store.getUser();
+  $("#acc-email").textContent = user?.email ? `Email: ${user.email}` : "";
+  $("#acc-user-form [name=username]").value = displayName(user);
+  $("#acc-pass-form").reset();
+  accountMessage("");
+  $("#account-dlg").showModal();
+});
+
+$("#acc-logout").addEventListener("click", () => {
+  $("#account-dlg").close();
+  state.store.signOut();
+});
+
+$("#acc-user-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const username = String(new FormData(e.target).get("username") || "").trim();
+  if (!USERNAME_RE.test(username)) return accountMessage("Username 3–30 karakter: huruf, angka, titik, atau garis bawah.");
+  try {
+    const user = await state.store.updateUsername(username);
+    $("#user-name").textContent = displayName(user);
+    accountMessage("Username sudah diganti.", true);
+  } catch (err) {
+    accountMessage(errMsg(err));
+  }
+});
+
+$("#acc-pass-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const password = String(fd.get("password"));
+  const confirm = String(fd.get("confirm"));
+  if (password.length < 6) return accountMessage("Kata sandi minimal 6 karakter.");
+  if (password !== confirm) return accountMessage("Ulangi kata sandi dengan sama persis.");
+  try {
+    await state.store.updatePassword(password);
+    e.target.reset();
+    accountMessage("Kata sandi sudah diganti.", true);
+  } catch (err) {
+    accountMessage(errMsg(err));
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Event: dialog
 // ---------------------------------------------------------------------------
@@ -787,15 +841,38 @@ function authMessage(text, ok = false) {
 }
 
 function setAuthMode(mode) {
-  state.authMode = mode;
+  state.authMode = mode; // "masuk" | "daftar" | "lupa"
   const signup = mode === "daftar";
-  $("#auth-title").textContent = signup ? "Buat akun" : "Masuk";
-  $("#auth-submit").textContent = signup ? "Daftar" : "Masuk";
-  $("#auth-switch-text").textContent = signup ? "Sudah punya akun?" : "Belum punya akun?";
-  $("#auth-switch").textContent = signup ? "Masuk" : "Daftar";
+  const forgot = mode === "lupa";
+  $("#auth-title").textContent = signup ? "Buat akun" : forgot ? "Lupa kata sandi" : "Masuk";
+  $("#auth-submit").textContent = signup ? "Daftar" : forgot ? "Kirim tautan reset" : "Masuk";
+  $("#auth-switch-text").textContent = signup ? "Sudah punya akun?" : forgot ? "Ingat kata sandi?" : "Belum punya akun?";
+  $("#auth-switch").textContent = signup || forgot ? "Masuk" : "Daftar";
+  $("#auth-username-field").hidden = !signup;
+  $("#auth-password-field").hidden = forgot;
+  $("#auth-forgot-row").hidden = signup || forgot;
+  $("#auth-form [name=password]").required = !forgot;
+  $("#auth-form [name=username]").required = signup;
   $("#auth-form [name=password]").autocomplete = signup ? "new-password" : "current-password";
   authMessage("");
 }
+
+// Tampil/sembunyikan kata sandi (berlaku untuk form masuk dan form akun).
+function bindPwToggle(btn) {
+  btn.addEventListener("click", () => {
+    const input = btn.closest(".pw-row").querySelector("input");
+    const show = input.type === "password";
+    input.type = show ? "text" : "password";
+    btn.textContent = show ? "Sembunyikan" : "Tampilkan";
+    btn.setAttribute("aria-pressed", String(show));
+  });
+}
+bindPwToggle($("#pw-toggle"));
+document.querySelectorAll(".pw-toggle-acc").forEach(bindPwToggle);
+
+$("#auth-forgot").addEventListener("click", () => setAuthMode("lupa"));
+
+const USERNAME_RE = /^[a-zA-Z0-9_.]{3,30}$/;
 
 $("#auth-switch").addEventListener("click", () => setAuthMode(state.authMode === "masuk" ? "daftar" : "masuk"));
 $("#auth-form").addEventListener("submit", async (e) => {
@@ -803,19 +880,35 @@ $("#auth-form").addEventListener("submit", async (e) => {
   const fd = new FormData(e.target);
   const email = String(fd.get("email")).trim();
   const password = String(fd.get("password"));
-  if (!email || password.length < 6) {
-    authMessage(!email ? "Isi email kamu." : "Kata sandi minimal 6 karakter.");
+  const username = String(fd.get("username") || "").trim();
+  const mode = state.authMode;
+  if (!email) return authMessage("Isi email kamu.");
+  if (mode === "lupa") {
+    const btn = $("#auth-submit");
+    btn.disabled = true;
+    try {
+      await state.store.requestReset(email);
+      authMessage("Tautan reset sudah dikirim ke email kamu. Buka tautannya, lalu buat kata sandi baru.", true);
+    } catch (err) {
+      authMessage(errMsg(err));
+    } finally {
+      btn.disabled = false;
+    }
     return;
+  }
+  if (password.length < 6) return authMessage("Kata sandi minimal 6 karakter.");
+  if (mode === "daftar" && !USERNAME_RE.test(username)) {
+    return authMessage("Username 3–30 karakter: huruf, angka, titik, atau garis bawah.");
   }
   const btn = $("#auth-submit");
   btn.disabled = true;
   authMessage("");
   try {
-    if (state.authMode === "masuk") {
+    if (mode === "masuk") {
       await state.store.signIn(email, password);
       await syncUser(await state.store.getUser());
     } else {
-      const { needsConfirm } = await state.store.signUp(email, password);
+      const { needsConfirm } = await state.store.signUp(email, password, username);
       if (needsConfirm) {
         authMessage("Akun dibuat. Klik tautan konfirmasi di email kamu, lalu masuk.", true);
         setAuthMode("masuk");
@@ -861,7 +954,8 @@ async function enter(user) {
   $("#mode-badge").hidden = !demo;
   $("#demo-note").hidden = !demo;
   $("#logout").hidden = demo;
-  $("#user-email").textContent = demo ? "" : user.email || "";
+  $("#account-btn").hidden = demo;
+  $("#user-name").textContent = demo ? "" : displayName(user);
   await loadItems();
 }
 

@@ -52,6 +52,12 @@ function demoStore() {
       return { id: "demo", email: "" };
     },
     onAuth() {},
+    async signIn() { throw new Error("Masuk butuh akun Supabase. Mode demo tidak memakai akun."); },
+    async signUp() { throw new Error("Daftar butuh akun Supabase. Mode demo tidak memakai akun."); },
+    async signOut() {},
+    async requestReset() { throw new Error("Lupa kata sandi butuh akun Supabase."); },
+    async updatePassword() { throw new Error("Ganti kata sandi butuh akun Supabase."); },
+    async updateUsername() { throw new Error("Ganti username butuh akun Supabase."); },
     async accessToken() {
       return null;
     },
@@ -356,9 +362,26 @@ async function supabaseStore() {
     async signIn(email, password) {
       check(await sb.auth.signInWithPassword({ email, password }));
     },
-    async signUp(email, password) {
-      const data = check(await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin } }));
+    async signUp(email, password, username = "") {
+      const data = check(await sb.auth.signUp({
+        email,
+        password,
+        options: { emailRedirectTo: location.origin, data: username ? { username } : {} },
+      }));
       return { needsConfirm: !data.session };
+    },
+    // Kirim tautan reset ke email. Tautan kembali ke aplikasi ini.
+    async requestReset(email) {
+      check(await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin }));
+    },
+    // Ganti kata sandi untuk akun yang sedang masuk.
+    async updatePassword(password) {
+      check(await sb.auth.updateUser({ password }));
+    },
+    // Username disimpan di metadata akun (tanpa tabel baru).
+    async updateUsername(username) {
+      const data = check(await sb.auth.updateUser({ data: { username } }));
+      return data.user;
     },
     async signOut() {
       await sb.auth.signOut();
