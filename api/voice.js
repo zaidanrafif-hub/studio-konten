@@ -42,7 +42,10 @@ async function geminiVoice(body, text, auth, speedNote, preview = false) {
   const styleText = cleanStyle(body.geminiStyle) || GEMINI_STYLES[body.style] || GEMINI_STYLES.netral;
   const tone = `${styleText}${speedNote}`;
 
-  const prompt = `${tone}\n\n${text}`;
+  // Teks dikirim apa adanya. Arahan gaya tidak ditaruh di teks karena Gemini TTS akan membacakannya.
+  // Gaya bicara disimpan untuk nanti (field style terpisah), jadi naskah tetap sama persis dengan subtitel.
+  void tone;
+  const prompt = text;
   const speechConfig = { voiceConfig: { prebuiltVoiceConfig: { voiceName } } };
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: "POST",

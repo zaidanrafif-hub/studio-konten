@@ -44,6 +44,7 @@ export function voiceLabHTML() {
       </div>
       <div>
         <label class="field"><span>Suara</span><select data-vl="voice">${sel(VOICES.map((v) => [v, v]), lab.voice)}</select></label>
+        <p class="st-note">Gaya bicara sementara tidak diterapkan, supaya suara tetap sama dengan naskah.</p>
         <label class="field"><span>Gaya bicara</span><select data-vl="style">${sel(STYLES, lab.style)}</select></label>
         <label class="field"><span>Instruksi gaya sendiri (opsional)</span><input type="text" data-vl="custom" maxlength="160" value="${esc(lab.custom)}" placeholder="Contoh: bicara seperti guru yang sabar"></label>
         <label class="field"><span>Kecepatan</span><select data-vl="speed">${sel([["0.9", "Lambat (0.9x)"], ["1", "Normal (1x)"], ["1.1", "Cepat (1.1x)"]], lab.speed)}</select></label>
