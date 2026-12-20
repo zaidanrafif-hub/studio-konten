@@ -52,3 +52,14 @@ export async function callVoice(store, payload) {
   if (res.status === 404) return { unavailable: "Endpoint /api belum aktif (jalankan lewat Vercel)." };
   throw new Error(res.json.error || `Pembuatan suara gagal (${res.status}).`);
 }
+
+// Pratinjau suara (Studio suara): audio dikembalikan langsung, tidak disimpan ke proyek.
+export async function previewVoice(store, payload) {
+  if (store.mode === "demo") return { unavailable: "Studio suara butuh Supabase dan GEMINI_API_KEY di Vercel." };
+  const { text, geminiVoice, style, geminiStyle, speed } = payload;
+  const res = await post(store, "/api/voice", { preview: true, provider: "gemini", text, geminiVoice, style, geminiStyle, speed });
+  if (res.ok) return { wav: res.json.wavBase64, voice: res.json.voice, size: res.json.size };
+  if (res.json.code === "NO_GEMINI_KEY") return { unavailable: "GEMINI_API_KEY belum diisi di Vercel." };
+  if (res.status === 404) return { unavailable: "Endpoint /api belum aktif (jalankan lewat Vercel)." };
+  throw new Error(res.json.error || `Pratinjau gagal (${res.status}).`);
+}

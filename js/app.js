@@ -1,4 +1,5 @@
 import { openStore } from "./store.js";
+import { voiceLabHTML, voiceLabInput, voiceLabClick, voiceLabMounted } from "./voicelab.js";
 import { initStudio, openStudio, studioHTML, studioListHTML } from "./studio.js";
 import {
   STAGES, PLATFORMS, MAX_FILE_MB,
@@ -44,7 +45,7 @@ const state = {
   store: null,
   user: null,
   items: [],
-  view: ["papan", "daftar", "kalender", "studio", "sampah"].includes(pref("view")) ? pref("view") : "papan",
+  view: ["papan", "daftar", "kalender", "studio", "sampah", "suara"].includes(pref("view")) ? pref("view") : "papan",
   trash: [],
   q: "",
   platform: "",
@@ -258,8 +259,9 @@ function renderStats() {
 function render() {
   // Di dalam proyek Studio, pita ide dan filter disembunyikan supaya ruang kerja lega.
   const inProject = state.view === "studio" && Boolean(state.studioId && byId(state.studioId));
-  $(".capture").hidden = inProject;
-  $(".toolbar").hidden = inProject;
+  const plain = inProject || state.view === "suara";
+  $(".capture").hidden = plain;
+  $(".toolbar").hidden = plain;
   renderStats();
   $$(".tab").forEach((b) => b.setAttribute("aria-current", String(b.dataset.view === state.view)));
   if (state.loadError) {
@@ -273,9 +275,11 @@ function render() {
     : state.view === "daftar" ? listHTML(items)
     : state.view === "kalender" ? calendarHTML(items)
     : state.view === "sampah" ? trashHTML(state.trash)
+    : state.view === "suara" ? voiceLabHTML()
     : state.studioId && byId(state.studioId) ? studioHTML()
     : studioListHTML(items);
   if (state.view === "papan" && scroll) $(".board").scrollLeft = scroll;
+  if (state.view === "suara") voiceLabMounted(el.view);
 }
 
 // ---------------------------------------------------------------------------
@@ -640,6 +644,16 @@ el.view.addEventListener("drop", (e) => {
   const id = e.dataTransfer.getData("text/plain");
   $$(".over", el.view).forEach((n) => n.classList.remove("over"));
   if (id) moveItem(id, lane.dataset.drop);
+});
+
+el.view.addEventListener("click", (e) => {
+  if (state.view === "suara") voiceLabClick(e, state.store, el.view);
+});
+el.view.addEventListener("input", (e) => {
+  if (state.view === "suara") voiceLabInput(e, el.view);
+});
+el.view.addEventListener("change", (e) => {
+  if (state.view === "suara") voiceLabInput(e, el.view);
 });
 
 $$(".tab").forEach((b) =>

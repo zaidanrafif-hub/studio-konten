@@ -130,6 +130,31 @@ export function openStudio(id, step) {
   ctx.state.studioId = id;
   ctx.render();
   window.scrollTo({ top: 0 });
+  loadSavedVoice(it);
+}
+
+// Suara yang sudah tersimpan di proyek dimuat ulang dan dianalisis, supaya tetap sinkron setelah refresh.
+async function loadSavedVoice(it) {
+  const A = S.anim;
+  const path = it.pipeline?.voice?.path;
+  if (!path || A.voiceFile || A.loadingVoice === it.id) return;
+  A.loadingVoice = it.id;
+  try {
+    const url = await ctx.store.fileUrl({ path });
+    const blob = await (await fetch(url)).blob();
+    const isMp3 = /\.mp3$/i.test(path);
+    const file = new File([blob], `suara-tersimpan.${isMp3 ? "mp3" : "wav"}`, { type: blob.type || (isMp3 ? "audio/mpeg" : "audio/wav") });
+    if (ctx.state.studioId !== it.id) return;
+    A.voiceFile = file;
+    A.voiceUrl = URL.createObjectURL(file);
+    A.voiceDur = await audioDuration(file);
+    A.voiceAn = await analyzeVoice(file);
+    if (ctx.state.studioId === it.id) { rebuildAnim(); repaint(); }
+  } catch {
+    // Kalau gagal, proyek tetap bisa dipakai; suara bisa dibuat ulang.
+  } finally {
+    A.loadingVoice = null;
+  }
 }
 
 const firstOpenStep = (p) => STEPS.find((s) => !stepDone(p, s.id))?.id || "publish";
@@ -438,7 +463,7 @@ async function makeVoice() {
   const it = item();
   const p = it.pipeline;
   const A = S.anim;
-  const text = (p.script?.text || "").trim();
+  const text = ((p.voice?.text || "").trim() || (p.script?.text || "").trim());
   if (!text) return ctx.toast("Tulis naskah dulu.", "error");
   S.running.add("voice");
   delete S.errors.voice;
@@ -692,6 +717,7 @@ function panelAnimate(it) {
       <div class="voice-box">
         <h3>Suara narasi</h3>
         <p class="st-note">Buat suara dengan ElevenLabs dari naskah, atau pilih file suaramu sendiri di bawah.</p>
+        <label class="field"><span>Naskah yang dibacakan</span><textarea data-voice-opt="text" rows="5" placeholder="Kosong = pakai naskah dari langkah Naskah">${esc(p.voice?.text ?? p.script?.text ?? "")}</textarea></label>
         <label class="field"><span>Mesin suara</span><select data-voice-opt="provider">${sel([{ id: "gemini", label: "Gemini TTS (Google)" }, { id: "elevenlabs", label: "ElevenLabs" }], p.voice?.provider === "elevenlabs" ? "elevenlabs" : "gemini")}</select></label>
         ${p.voice?.provider === "elevenlabs" ? `<label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>` : `<label class="field"><span>Suara Gemini</span><select data-voice-opt="geminiVoice">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice || "Kore")}</select></label>`}
         <div class="st-grid sg-mini">

@@ -524,3 +524,11 @@ fieldset legend { padding: 0; margin-bottom: 8px; }
 
 /* Simpan ke proyek */
 .save-to { display: grid; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line, #2a2f3a); }
+
+/* Studio suara */
+.voicelab { max-width: 1000px; margin: 0 auto; padding: 16px; }
+.voicelab h2 { margin: 0 0 4px; }
+.vl-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 14px; }
+.vl-grid textarea { width: 100%; font: inherit; }
+.vl-result { margin-top: 18px; display: grid; gap: 8px; max-width: 600px; }
+@media (max-width: 720px) { .vl-grid { grid-template-columns: 1fr; } }

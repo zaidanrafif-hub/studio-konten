@@ -33,7 +33,7 @@ function cleanStyle(raw) {
   // Instruksi bebas dari pengguna: satu baris, maksimal 160 karakter.
   return String(raw || "").replace(/[\r\n]+/g, " ").trim().slice(0, 160);
 }
-async function geminiVoice(body, text, auth, speedNote) {
+async function geminiVoice(body, text, auth, speedNote, preview = false) {
   const key = process.env.GEMINI_API_KEY;
   if (!key) return { status: 503, json: { error: "GEMINI_API_KEY belum diisi di Vercel.", code: "NO_GEMINI_KEY" } };
   const model = process.env.GEMINI_TTS_MODEL || "gemini-3.8-flash-lite-tts"; // mendukung Bahasa Indonesia
@@ -62,6 +62,8 @@ async function geminiVoice(body, text, auth, speedNote) {
   // Permintaan biasa (unary) sudah mengembalikan WAV dengan header RIFF, jadi jangan dibungkus dua kali.
   const raw = Buffer.from(part.inlineData.data, "base64");
   const wav = raw.slice(0, 4).toString("ascii") === "RIFF" ? raw : pcmToWav(raw, 24000);
+  // Mode pratinjau (Studio suara): kembalikan audio langsung, tanpa disimpan ke proyek.
+  if (preview) return { status: 200, json: { wavBase64: wav.toString("base64"), size: wav.length, provider: "gemini", voice: voiceName, model } };
   const path = `${auth.user.id}/${body.contentId}/voice-${Date.now()}.wav`;
   const up = await sb(auth.token, `/storage/v1/object/konten-aset/${path}`, {
     method: "POST",
@@ -82,14 +84,16 @@ module.exports = async function handler(req, res) {
     const text = String(body.text || "").trim();
     if (!text) return send(res, 400, { error: "Naskah kosong." });
     if (text.length > 4500) return send(res, 400, { error: "Naskah terlalu panjang untuk satu suara (maks 4500 karakter)." });
-    if (!/^[0-9a-f-]{36}$/i.test(String(body.contentId || ""))) return send(res, 400, { error: "contentId tidak valid." });
+    const preview = body.preview === true;
+    if (preview && body.provider !== "gemini") return send(res, 400, { error: "Pratinjau hanya tersedia untuk Gemini TTS." });
+    if (!preview && !/^[0-9a-f-]{36}$/i.test(String(body.contentId || ""))) return send(res, 400, { error: "contentId tidak valid." });
     if (!(await underDailyLimit(auth.token))) return send(res, 429, { error: "Batas penggunaan harian tercapai.", code: "LIMIT" });
     const speedIn0 = Number(body.speed);
     const speed0 = Number.isFinite(speedIn0) ? Math.min(1.2, Math.max(0.7, speedIn0)) : 1;
     const speedNote = speed0 < 0.95 ? " Bicaralah sedikit lebih lambat." : speed0 > 1.05 ? " Bicaralah sedikit lebih cepat." : "";
     if (body.provider === "gemini") {
-      const g = await geminiVoice(body, text, auth, speedNote);
-      if (g.status === 200) await logRun(auth.token, { content_id: body.contentId, agent: "voice", ok: true, note: `gemini, ${text.length} karakter` });
+      const g = await geminiVoice(body, text, auth, speedNote, preview);
+      if (g.status === 200 && !preview) await logRun(auth.token, { content_id: body.contentId, agent: "voice", ok: true, note: `gemini, ${text.length} karakter` });
       return send(res, g.status, g.json);
     }
     const voice = String(body.voiceId || process.env.ELEVENLABS_VOICE_ID || "");
