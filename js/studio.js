@@ -4,13 +4,16 @@
 import { callAgent, callVoice } from "./agents.js";
 import { initPublishing, publishingHTML, onPublishOpened } from "./publishing.js";
 import { esc, platformOf, PLATFORMS, STAGES, todayStr, fmtShort, stageIndex, blankItem, MAX_FILE_MB, formatBytes } from "./model.js";
-import { VOCAB, WPS, sanitizeScene, sanitizeScenes, autoScenes, wordCount, buildSrt, buildPlainSubtitle, buildTimeline, speechFlags, sceneTiming } from "./anim-scenes.js";
+import { VOCAB, WPS, sanitizeScene, sanitizeScenes, autoScenes, wordCount, buildSrt, buildPlainSubtitle, buildTimeline, speechFlags, sceneTiming, withEnding, ENDING_SPOKEN } from "./anim-scenes.js";
 import { Player, exportVideo, canExport, pickMime, audioDuration, makeTimeline, preloadFonts } from "./anim.js";
 
+// Kalimat penutup dari panel suara (kosong = tidak dibacakan).
+const closingOf = (p) => (p.voice?.closing ?? ENDING_SPOKEN).trim();
+
 const subtitleFiles = (p, voiceDur, an) => {
-  const scenes = sanitizeScenes(p.scenes || []);
+  const scenes = withEnding(sanitizeScenes(p.scenes || []), closingOf(p));
   const tm = sceneTiming(an, scenes.map((s) => s.narration || ""));
-  const tl = buildTimeline(scenes, voiceDur || 0, 0.6, { cuts: tm?.cuts ?? null, wt: tm?.wt ?? null });
+  const tl = buildTimeline(scenes, voiceDur || 0, 0.6, { ending: false, cuts: tm?.cuts ?? null, wt: tm?.wt ?? null });
   return { srt: buildSrt(tl), plain: buildPlainSubtitle(scenes) };
 };
 
@@ -364,10 +367,11 @@ function rebuildAnim(keepT = 0) {
   const A = S.anim;
   const it = item();
   if (!A.player || !it) return;
-  const scenes = sanitizeScenes(it.pipeline.scenes || []).map((sc, i) => ({ ...sc, photo: A.photos[i]?.img || null }));
-  if (!scenes.length) return;
+  const base = sanitizeScenes(it.pipeline.scenes || []).map((sc, i) => ({ ...sc, photo: A.photos[i]?.img || null }));
+  if (!base.length) return;
+  const scenes = withEnding(base, closingOf(it.pipeline));
   const tm = sceneTiming(A.voiceAn, scenes.map((s) => s.narration || ""));
-  A.tl = buildTimeline(scenes, A.voiceDur || 0, 0.6, { cuts: tm?.cuts ?? null, wt: tm?.wt ?? null });
+  A.tl = buildTimeline(scenes, A.voiceDur || 0, 0.6, { ending: false, cuts: tm?.cuts ?? null, wt: tm?.wt ?? null });
   const o = animOpts(it.pipeline);
   A.player.setup(A.tl, o.style, A.voiceUrl, A.musicUrl, o.musicVol);
   if (keepT) A.player.seek(Math.min(keepT, A.tl.duration - 0.01));
@@ -463,8 +467,9 @@ async function makeVoice() {
   const it = item();
   const p = it.pipeline;
   const A = S.anim;
-  const text = ((p.voice?.text || "").trim() || (p.script?.text || "").trim());
-  if (!text) return ctx.toast("Tulis naskah dulu.", "error");
+  const body = ((p.voice?.text || "").trim() || (p.script?.text || "").trim());
+  if (!body) return ctx.toast("Tulis naskah dulu.", "error");
+  const text = [body, closingOf(p)].filter(Boolean).join("\n\n");
   S.running.add("voice");
   delete S.errors.voice;
   delete S.notes.voice;
@@ -717,6 +722,7 @@ function panelAnimate(it) {
       <div class="voice-box">
         <h3>Suara narasi</h3>
         <p class="st-note">Buat suara dengan ElevenLabs dari naskah, atau pilih file suaramu sendiri di bawah.</p>
+        <label class="field"><span>Kalimat penutup (dibacakan di akhir)</span><textarea data-voice-opt="closing" rows="2" placeholder="Kosongkan kalau tidak mau ada penutup suara">${esc(p.voice?.closing ?? ENDING_SPOKEN)}</textarea></label>
         <label class="field"><span>Naskah yang dibacakan</span><textarea data-voice-opt="text" rows="5" placeholder="Kosong = pakai naskah dari langkah Naskah">${esc(p.voice?.text ?? p.script?.text ?? "")}</textarea></label>
         <label class="field"><span>Mesin suara</span><select data-voice-opt="provider">${sel([{ id: "gemini", label: "Gemini TTS (Google)" }, { id: "elevenlabs", label: "ElevenLabs" }], p.voice?.provider === "elevenlabs" ? "elevenlabs" : "gemini")}</select></label>
         ${p.voice?.provider === "elevenlabs" ? `<label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>` : `<label class="field"><span>Suara Gemini</span><select data-voice-opt="geminiVoice">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice || "Kore")}</select></label>`}

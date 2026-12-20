@@ -142,8 +142,18 @@ export function autoScenes(script, opts = {}) {
 // proporsional supaya pas dengan suara (ditambah sedikit jeda di akhir).
 // Adegan penutup: kartu "ikuti" di akhir video (bisa dimatikan lewat opsi ending: false).
 export const ENDING_TEXT = "Ikuti untuk bagian berikutnya";
-export function endingScene(seconds = 2.5) {
-  return sanitizeScene({ narration: "", seconds, bg: "abstrak", emotion: "senang", action: "rayakan", prop: "tidak_ada", effect: "bintang", title: "Terima kasih", caption: ENDING_TEXT, highlight: ["Ikuti"] }, 999);
+// Kalimat penutup yang dibacakan suara secara default.
+export const ENDING_SPOKEN = "Terima kasih. Ikuti untuk bagian berikutnya.";
+export function endingScene(seconds = 2.5, spoken = "") {
+  // Jika ada kalimat penutup, kalimat itu dibacakan dan dijadikan subtitel. Kosong = diam dengan teks bawaan.
+  const line = String(spoken || "").trim();
+  const first = line.split(/\s+/)[0] || "Ikuti";
+  return sanitizeScene({ narration: line, seconds, bg: "abstrak", emotion: "senang", action: "rayakan", prop: "tidak_ada", effect: "bintang", title: "Terima kasih", caption: line || ENDING_TEXT, highlight: [first.replace(/[.,!?]$/, "")] }, 999);
+}
+
+// Adegan + adegan penutup (dibacakan jika ada kalimatnya).
+export function withEnding(scenes, spoken = "") {
+  return [...scenes, endingScene(2.5, spoken)];
 }
 
 // Jika suara sudah ada, bobot tiap adegan mengikuti jumlah kata narasinya (bukan angka detik),

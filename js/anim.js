@@ -975,6 +975,19 @@ function drawLego(ctx, src, cell) {
 }
 
 export function drawFrame(ctx, tl, t, styleId = "flat") {
+  drawFrameBase(ctx, tl, t, styleId);
+  // Fade-out 0,6 detik di akhir supaya video tidak berhenti mendadak.
+  const fade = clamp((t - (tl.duration - 0.6)) / 0.6, 0, 1);
+  if (fade > 0) {
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, H);
+    ctx.restore();
+  }
+}
+
+function drawFrameBase(ctx, tl, t, styleId = "flat") {
   const st = styleOf(styleId);
   if (!st.post) return drawFrameRaw(ctx, tl, t, styleId);
   const src = postCanvas(W, H);

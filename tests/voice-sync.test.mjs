@@ -60,3 +60,23 @@ test("potongan subtitel mulai saat kata pertamanya diucapkan", () => {
   assert.ok(ch.length >= 1);
   assert.ok(Math.abs(tl.scenes[1].start + ch[0].start - tm.wt[1][0]) < 0.05, 'potongan pertama tidak mulai di kata pertama');
 });
+
+import { withEnding, endingScene, ENDING_SPOKEN } from "../js/anim-scenes.js";
+test("kalimat penutup dibacakan dan menjadi adegan terakhir yang sinkron", () => {
+  const scenes = [{ narration: "satu dua tiga", caption: "satu dua tiga", seconds: 3 }];
+  const full = withEnding(scenes, ENDING_SPOKEN);
+  assert.equal(full.length, 2);
+  assert.equal(full[1].narration, ENDING_SPOKEN);
+  assert.equal(full[1].caption, ENDING_SPOKEN);
+  // tanpa kalimat: tetap diam dengan teks bawaan
+  const silent = endingScene(2.5, "");
+  assert.equal(silent.narration, "");
+  assert.match(silent.caption, /Ikuti untuk bagian berikutnya/);
+  // suara: total = suara + ekor, adegan penutup mulai di titik potongnya
+  const words = full.map((s) => s.narration);
+  const an = null;
+  const tl = buildTimeline(full, 5, 0.6, { ending: false, cuts: [0, 2.0] });
+  assert.equal(tl.scenes.length, 2);
+  assert.ok(Math.abs(tl.duration - 5.6) < 1e-6);
+  assert.equal(tl.scenes[1].start, 2.0);
+});
