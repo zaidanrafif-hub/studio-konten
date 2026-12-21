@@ -1,20 +1,21 @@
 // AI Media Studio: ruang kerja satu proyek, dari brief sampai video animasi karakter yang bisa diunduh.
 // Semua hasil disimpan di item.pipeline (kolom JSON "pipeline" di tabel contents).
 // Video dibuat dan diekspor di browser (js/anim.js): tanpa worker, tanpa ffmpeg, tanpa stok video.
-import { callAgent, callVoice } from "./agents.js";
+import { callAgent, callVoice, alignVoice } from "./agents.js";
 import { initPublishing, publishingHTML, onPublishOpened } from "./publishing.js";
 import { esc, platformOf, PLATFORMS, STAGES, todayStr, fmtShort, stageIndex, blankItem, MAX_FILE_MB, formatBytes } from "./model.js";
-import { VOCAB, WPS, sanitizeScene, sanitizeScenes, autoScenes, wordCount, buildSrt, buildPlainSubtitle, buildTimeline, speechFlags, sceneTiming, withEnding, ENDING_SPOKEN } from "./anim-scenes.js";
+import { VOCAB, WPS, sanitizeScene, sanitizeScenes, autoScenes, wordCount, buildSrt, buildSrtWords, buildPlainSubtitle, buildTimeline, speechFlags, sceneTiming, timingFor, withEnding, ENDING_SPOKEN, VOICE_STYLES } from "./anim-scenes.js";
 import { Player, exportVideo, canExport, pickMime, audioDuration, makeTimeline, preloadFonts } from "./anim.js";
 
 // Kalimat penutup dari panel suara (kosong = tidak dibacakan).
 const closingOf = (p) => (p.voice?.closing ?? ENDING_SPOKEN).trim();
 
-const subtitleFiles = (p, voiceDur, an) => {
+const subtitleFiles = (p, voiceDur, an, aiWords = null) => {
   const scenes = withEnding(sanitizeScenes(p.scenes || []), closingOf(p));
-  const tm = sceneTiming(an, scenes.map((s) => s.narration || ""));
+  const tm = timingFor(an, scenes.map((s) => s.narration || ""), aiWords);
   const tl = buildTimeline(scenes, voiceDur || 0, 0.6, { ending: false, cuts: tm?.cuts ?? null, wt: tm?.wt ?? null });
-  return { srt: buildSrt(tl), plain: buildPlainSubtitle(scenes) };
+  const srt = p.anim?.caption === "kata" ? buildSrtWords(tl) : buildSrt(tl);
+  return { srt, plain: buildPlainSubtitle(scenes) };
 };
 
 // Analisis sinyal suara (dekode sekali): bagian yang ada suaranya, untuk sinkron adegan.
@@ -152,6 +153,8 @@ async function loadSavedVoice(it) {
     A.voiceUrl = URL.createObjectURL(file);
     A.voiceDur = await audioDuration(file);
     A.voiceAn = await analyzeVoice(file);
+    const vv = it.pipeline?.voice;
+    A.voiceWords = vv && vv.wordsFor === path && Array.isArray(vv.words) ? vv.words : null;
     if (ctx.state.studioId === it.id) { rebuildAnim(); repaint(); }
   } catch {
     // Kalau gagal, proyek tetap bisa dipakai; suara bisa dibuat ulang.
@@ -325,7 +328,7 @@ function resetAnim() {
   Object.assign(A, { player: null, canvas: null, tl: null, voiceFile: null, voiceUrl: "", voiceDur: 0, voiceAn: null, musicFile: null, musicUrl: "", exporting: false, abort: null, result: null, hidden: false, photos: {}, saving: false, photosLoaded: false });
 }
 
-const animOpts = (p) => ({ style: p.anim?.style || "flat", musicVol: Number(p.anim?.musicVol ?? 0.15) });
+const animOpts = (p) => ({ style: p.anim?.style || "flat", musicVol: Number(p.anim?.musicVol ?? 0.15), caption: p.anim?.caption === "kata" ? "kata" : "frasa" });
 
 // Foto adegan disimpan di penyimpanan (tanpa tabel baru) dan referensinya di pipeline.scenes[i].photo.
 async function loadScenePhotos() {
@@ -370,8 +373,9 @@ function rebuildAnim(keepT = 0) {
   const base = sanitizeScenes(it.pipeline.scenes || []).map((sc, i) => ({ ...sc, photo: A.photos[i]?.img || null }));
   if (!base.length) return;
   const scenes = withEnding(base, closingOf(it.pipeline));
-  const tm = sceneTiming(A.voiceAn, scenes.map((s) => s.narration || ""));
+  const tm = timingFor(A.voiceAn, scenes.map((s) => s.narration || ""), A.voiceWords);
   A.tl = buildTimeline(scenes, A.voiceDur || 0, 0.6, { ending: false, cuts: tm?.cuts ?? null, wt: tm?.wt ?? null });
+  A.tl.captionMode = animOpts(it.pipeline).caption;
   const o = animOpts(it.pipeline);
   A.player.setup(A.tl, o.style, A.voiceUrl, A.musicUrl, o.musicVol);
   if (keepT) A.player.seek(Math.min(keepT, A.tl.duration - 0.01));
@@ -463,6 +467,68 @@ async function pickSave(r) {
 }
 
 // Buat suara lewat ElevenLabs atau Gemini, simpan salinannya, lalu pakai sebagai suara video.
+// Ubah audio menjadi WAV 8 kHz mono (ringan untuk dikirim). Cukup untuk menebak waktu kata.
+async function wavForAI(file) {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  const ac = new Ctx();
+  const buf = await ac.decodeAudioData(await file.arrayBuffer());
+  await ac.close();
+  const sr = 8000;
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(buf.duration * sr)), sr);
+  const src = off.createBufferSource();
+  src.buffer = buf;
+  src.connect(off.destination);
+  src.start();
+  const data = (await off.startRendering()).getChannelData(0);
+  const out = new ArrayBuffer(44 + data.length * 2);
+  const v = new DataView(out);
+  const str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); v.setUint32(4, 36 + data.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  str(36, "data"); v.setUint32(40, data.length * 2, true);
+  for (let i = 0; i < data.length; i++) {
+    const s = Math.max(-1, Math.min(1, data[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  let bin = "";
+  const bytes = new Uint8Array(out);
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+// Minta AI menebak waktu tiap kata dari suara yang sudah ada. Hasilnya disimpan di proyek bila lolos pemeriksaan.
+async function alignVoiceWords() {
+  const A = S.anim;
+  const it = item();
+  if (!it || !A.voiceFile) return ctx.toast("Buat atau unggah suara dulu.", "error");
+  if (A.voiceDur > 170) return ctx.toast("Suara lebih dari 170 detik. Pisahkan naskahnya dulu.", "error");
+  const p = it.pipeline;
+  const scenes = withEnding(sanitizeScenes(p.scenes || []), closingOf(p));
+  const words = scenes.flatMap((s) => String(s.narration || "").split(/\s+/).filter(Boolean));
+  if (!words.length) return ctx.toast("Naskah kosong.", "error");
+  S.running.add("align");
+  delete S.errors.voice;
+  repaint();
+  try {
+    const r = await alignVoice(ctx.store, { words, audioBase64: await wavForAI(A.voiceFile), duration: A.voiceDur });
+    if (r.unavailable) {
+      S.errors.voice = r.unavailable;
+      return;
+    }
+    A.voiceWords = r.times;
+    p.voice = { ...p.voice, words: r.times, wordsFor: p.voice?.path ?? null };
+    await persist();
+    rebuildAnim(S.anim.player?.t || 0);
+    ctx.toast("Waktu kata dari AI dipakai untuk sinkron.");
+  } catch (err) {
+    S.errors.voice = ctx.errMsg(err);
+  } finally {
+    S.running.delete("align");
+    repaint();
+  }
+}
+
 async function makeVoice() {
   const it = item();
   const p = it.pipeline;
@@ -477,7 +543,13 @@ async function makeVoice() {
   try {
     const v = p.voice || {};
     const provider = v.provider === "elevenlabs" ? "elevenlabs" : "gemini";
-    const r = await callVoice(ctx.store, { contentId: it.id, text, voiceId: v.voiceId || undefined, style: v.style || "netral", speed: Number(v.speed) || 1, provider, geminiVoice: v.geminiVoice || "Kore", geminiStyle: v.geminiStyle || "" });
+    // Kalau ada adegan dengan gaya suara sendiri, tiap adegan dibuat terpisah lalu digabung (naskah per adegan).
+    const list = sanitizeScenes(p.scenes || []);
+    const sceneMode = provider === "gemini" && list.some((x) => x.voiceStyle);
+    const scenes = sceneMode
+      ? [...list.map((x) => ({ text: x.narration, style: x.voiceStyle })), ...(closingOf(p) ? [{ text: closingOf(p), style: "" }] : [])]
+      : undefined;
+    const r = await callVoice(ctx.store, { contentId: it.id, text, voiceId: v.voiceId || undefined, style: v.style || "netral", speed: Number(v.speed) || 1, provider, geminiVoice: v.geminiVoice || "Kore", geminiStyle: v.geminiStyle || "", scenes });
     if (r.unavailable) {
       S.notes.voice = r.unavailable;
       return;
@@ -491,9 +563,18 @@ async function makeVoice() {
     A.voiceUrl = URL.createObjectURL(file);
     A.voiceDur = await audioDuration(file);
     A.voiceAn = await analyzeVoice(file);
-    p.voice = { ...v, path: r.voice.path, at: new Date().toISOString() };
+    A.voiceWords = null;
+    p.voice = { ...v, path: r.voice.path, at: new Date().toISOString(), words: null, wordsFor: null };
     await persist();
     rebuildAnim(S.anim.player?.t || 0);
+    if (sceneMode) {
+      const flags = Array.isArray(r.voice.styleApplied) ? r.voice.styleApplied : [];
+      const ok = flags.filter(Boolean).length;
+      S.notes.voice = `Gaya per adegan: diterapkan di ${ok} dari ${flags.length} bagian suara.${ok < flags.length ? " Bagian yang tidak didukung dibuat tanpa gaya." : ""}`;
+    } else {
+      const wantStyle = provider === "gemini" && (Boolean(v.geminiStyle?.trim()) || (v.style && v.style !== "netral"));
+      if (wantStyle) S.notes.voice = r.voice.styleApplied ? "Gaya bicara diterapkan." : "Gaya bicara belum bisa diterapkan di server ini. Suara dibuat tanpa gaya; naskahnya tetap sama.";
+    }
     ctx.toast("Suara dibuat dan dipakai di video.");
   } catch (err) {
     S.errors.voice = ctx.errMsg(err);
@@ -642,6 +723,7 @@ function sceneCard(s, i, total, first) {
     <div class="st-grid sg-mini">
       <label class="field"><span>Latar</span><select ${f("bg")}>${sel(vopts("bg"), s.bg)}</select></label>
       <label class="field"><span>Ekspresi</span><select ${f("emotion")}>${sel(vopts("emotion"), s.emotion)}</select></label>
+      <label class="field"><span>Gaya suara adegan</span><select ${f("voiceStyle")}>${sel(VOICE_STYLES, s.voiceStyle || "")}</select></label>
       <label class="field"><span>Gerakan</span><select ${f("action")}>${sel(vopts("action"), s.action)}</select></label>
       <label class="field"><span>Benda</span><select ${f("prop")}>${sel(vopts("prop"), s.prop)}</select></label>
     </div>
@@ -719,6 +801,7 @@ function panelAnimate(it) {
     </div>
     <div class="anim-side">
       <label class="field"><span>Gaya animasi</span><select data-anim-opt="style"${A.exporting ? " disabled" : ""}>${sel(vopts("style"), o.style)}</select></label>
+      <label class="field"><span>Gaya caption</span><select data-anim-opt="caption"${A.exporting ? " disabled" : ""}>${sel([{ id: "frasa", label: "Frasa (beberapa kata sekaligus)" }, { id: "kata", label: "Kata per kata (kata yang diucapkan disorot)" }], o.caption)}</select></label>
       <div class="voice-box">
         <h3>Suara narasi</h3>
         <p class="st-note">Buat suara dengan ElevenLabs dari naskah, atau pilih file suaramu sendiri di bawah.</p>
@@ -727,7 +810,7 @@ function panelAnimate(it) {
         <label class="field"><span>Mesin suara</span><select data-voice-opt="provider">${sel([{ id: "gemini", label: "Gemini TTS (Google)" }, { id: "elevenlabs", label: "ElevenLabs" }], p.voice?.provider === "elevenlabs" ? "elevenlabs" : "gemini")}</select></label>
         ${p.voice?.provider === "elevenlabs" ? `<label class="field"><span>Voice ID ElevenLabs (opsional)</span><input type="text" data-voice-id value="${esc(p.voice?.voiceId || "")}" placeholder="Kosong = pakai suara bawaan Vercel"></label>` : `<label class="field"><span>Suara Gemini</span><select data-voice-opt="geminiVoice">${sel(GEMINI_VOICE_LIST.map((n) => ({ id: n, label: n })), p.voice?.geminiVoice || "Kore")}</select></label>`}
         <div class="st-grid sg-mini">
-          <p class="st-note">Gaya bicara sementara tidak diterapkan, supaya suara tidak ikut membacakan kata arahan dan tetap sama dengan naskah.</p>
+          <p class="st-note">Gaya bicara dikirim sebagai pengaturan terpisah, jadi tidak ikut dibacakan. Kalau server belum mendukungnya, suara dibuat tanpa gaya dan keterangannya muncul di bawah tombol.</p>
         <label class="field"><span>Gaya bicara</span><select data-voice-opt="style">${sel(p.voice?.provider === "elevenlabs" ? [{ id: "netral", label: "Netral" }, { id: "ekspresif", label: "Ekspresif (nada lebih hidup)" }, { id: "tenang", label: "Tenang" }] : GEMINI_STYLE_LIST, p.voice?.style || "netral")}</select></label>
           <label class="field"><span>Kecepatan</span><select data-voice-opt="speed">${sel([{ id: 0.9, label: "Lambat (0.9x)" }, { id: 1, label: "Normal (1x)" }, { id: 1.1, label: "Cepat (1.1x)" }], Number(p.voice?.speed) || 1)}</select></label>
         </div>
@@ -739,6 +822,7 @@ function panelAnimate(it) {
         ${S.errors.voice ? `<p class="st-error" role="alert">${esc(S.errors.voice)}</p>` : ""}${S.notes.voice ? `<p class="st-note">${esc(S.notes.voice)}</p>` : ""}
       </div>
       <label class="field"><span>Atau pilih file suara sendiri</span><input type="file" accept="audio/*" data-anim-file="voice"${A.exporting ? " disabled" : ""}></label>
+      ${A.voiceFile ? `<div class="st-opt-act"><button type="button" class="btn sm" data-st="anim-align"${S.running.has("align") || A.exporting || ctx.store.mode === "demo" ? " disabled" : ""}>${S.running.has("align") ? "Menganalisis kata…" : "Sinkron kata dengan AI (opsional)"}</button></div><p class="st-note">${A.voiceWords ? "Waktu kata dari AI sedang dipakai untuk sinkron." : "Sinkron kata memakai analisis suara biasa. Tombol di atas bisa mencoba waktu kata dari AI; hasilnya diperiksa dulu, dan kalau tidak masuk akal, tetap memakai cara biasa."}</p>` : ""}
       ${A.voiceFile ? `<p class="st-note">Suara dipakai: <b>${esc(A.voiceFile.name)}</b> (${mmss(A.voiceDur)}). Durasi adegan disesuaikan dengan suara. <button type="button" class="link" data-st="anim-clear" data-kind="voice">Hapus</button></p>` : `<p class="st-note">Rekam suaramu sendiri atau buat dengan alat suara gratis, lalu pilih filenya di sini. Tanpa suara, video tetap bisa diekspor (bisu).</p>`}
       <label class="field"><span>Musik latar (opsional)</span><input type="file" accept="audio/*" data-anim-file="music"${A.exporting ? " disabled" : ""}></label>
       ${A.musicFile ? `<p class="st-note">Musik: <b>${esc(A.musicFile.name)}</b> <button type="button" class="link" data-st="anim-clear" data-kind="music">Hapus</button></p>` : ""}
@@ -967,7 +1051,7 @@ async function onClick(e) {
     if (!pl) return;
     pl.playing ? pl.pause() : pl.play();
   } else if (a === "copy-srt" || a === "copy-plain" || a === "dl-srt") {
-    const f = subtitleFiles(p, S.anim.voiceDur, S.anim.voiceAn);
+    const f = subtitleFiles(p, S.anim.voiceDur, S.anim.voiceAn, S.anim.voiceWords);
     if (!f.plain.trim()) return ctx.toast("Naskah kosong. Buat adegan dulu.", "error");
     const text = a === "copy-plain" ? f.plain : f.srt;
     if (a === "dl-srt") {
@@ -990,6 +1074,8 @@ async function onClick(e) {
     }
   } else if (a === "anim-voice-ai") {
     makeVoice();
+  } else if (a === "anim-align") {
+    alignVoiceWords();
   } else if (a === "anim-export") {
     exportAnim();
   } else if (a === "anim-cancel") {
@@ -1000,7 +1086,7 @@ async function onClick(e) {
     if (A[k + "Url"]) URL.revokeObjectURL(A[k + "Url"]);
     A[k + "File"] = null;
     A[k + "Url"] = "";
-    if (k === "voice") { A.voiceDur = 0; A.voiceAn = null; }
+    if (k === "voice") { A.voiceDur = 0; A.voiceAn = null; A.voiceWords = null; }
     repaint();
   } else if (a === "load-video") {
     try {
@@ -1141,7 +1227,12 @@ async function onChange(e) {
     if (A[kind + "Url"]) URL.revokeObjectURL(A[kind + "Url"]);
     A[kind + "File"] = f;
     A[kind + "Url"] = URL.createObjectURL(f);
-    if (kind === "voice") { A.voiceDur = dur; A.voiceAn = await analyzeVoice(f); }
+    if (kind === "voice") {
+      A.voiceDur = dur;
+      A.voiceAn = await analyzeVoice(f);
+      A.voiceWords = null;
+      rebuildAnim(S.anim.player?.t || 0);
+    }
     repaint();
   } else if (t.dataset.pack) {
     if (t.dataset.pack === "hashtags") p.pack.hashtags = t.value.split(/\s+/).map((h) => h.replace(/^#/, "")).filter(Boolean);

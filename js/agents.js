@@ -44,8 +44,8 @@ export async function callVisuals(store, scenes) {
 
 export async function callVoice(store, payload) {
   if (store.mode === "demo") return { unavailable: "Suara butuh Supabase dan ELEVENLABS_API_KEY di Vercel." };
-  const { contentId, text, voiceId, style, speed, provider, geminiVoice, geminiStyle } = payload;
-  const res = await post(store, "/api/voice", { contentId, text, voiceId, style, speed, provider, geminiVoice, geminiStyle });
+  const { contentId, text, voiceId, style, speed, provider, geminiVoice, geminiStyle, scenes } = payload;
+  const res = await post(store, "/api/voice", { contentId, text, voiceId, style, speed, provider, geminiVoice, geminiStyle, scenes });
   if (res.ok) return { voice: res.json };
   if (res.json.code === "NO_VOICE_KEY") return { unavailable: "ELEVENLABS_API_KEY belum diisi di Vercel." };
   if (res.json.code === "NO_GEMINI_KEY") return { unavailable: "GEMINI_API_KEY belum diisi di Vercel." };
@@ -54,11 +54,21 @@ export async function callVoice(store, payload) {
 }
 
 // Pratinjau suara (Studio suara): audio dikembalikan langsung, tidak disimpan ke proyek.
+// Minta waktu tiap kata dari AI. Mengembalikan { times } atau { unavailable }.
+export async function alignVoice(store, { words, audioBase64, duration }) {
+  if (store.mode === "demo") return { unavailable: "Sinkron kata AI butuh Supabase dan GEMINI_API_KEY di Vercel." };
+  const res = await post(store, "/api/voice", { align: true, words, audioBase64, duration });
+  if (res.ok) return { times: res.json.times };
+  if (res.json.code === "NO_GEMINI_KEY") return { unavailable: "GEMINI_API_KEY belum diisi di Vercel." };
+  if (res.status === 404) return { unavailable: "Endpoint /api belum aktif (jalankan lewat Vercel)." };
+  throw new Error(res.json.error || `Analisis kata gagal (${res.status}).`);
+}
+
 export async function previewVoice(store, payload) {
   if (store.mode === "demo") return { unavailable: "Studio suara butuh Supabase dan GEMINI_API_KEY di Vercel." };
   const { text, geminiVoice, style, geminiStyle, speed } = payload;
   const res = await post(store, "/api/voice", { preview: true, provider: "gemini", text, geminiVoice, style, geminiStyle, speed });
-  if (res.ok) return { wav: res.json.wavBase64, voice: res.json.voice, size: res.json.size };
+  if (res.ok) return { wav: res.json.wavBase64, voice: res.json.voice, size: res.json.size, styleApplied: res.json.styleApplied === true };
   if (res.json.code === "NO_GEMINI_KEY") return { unavailable: "GEMINI_API_KEY belum diisi di Vercel." };
   if (res.status === 404) return { unavailable: "Endpoint /api belum aktif (jalankan lewat Vercel)." };
   throw new Error(res.json.error || `Pratinjau gagal (${res.status}).`);

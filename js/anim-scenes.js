@@ -9,7 +9,7 @@ export const MIN_SEC = 2;
 export const MAX_SEC = 10;
 
 export const VOCAB = {
-  bg: [["kantor", "Kantor"], ["kota", "Kota malam"], ["kelas", "Kelas dan papan tulis"], ["kamar", "Kamar"], ["jalan", "Jalan"], ["abstrak", "Abstrak (data)"]],
+  bg: [["kantor", "Kantor"], ["kota", "Kota malam"], ["kelas", "Kelas dan papan tulis"], ["kamar", "Kamar"], ["jalan", "Jalan"], ["alam", "Alam (desa, kebun, gunung)"], ["3d", "Padang 3D (Three.js)"], ["abstrak", "Abstrak (data)"]],
   emotion: [["netral", "Netral"], ["senang", "Senang"], ["kaget", "Kaget"], ["bingung", "Bingung"], ["sedih", "Sedih"], ["serius", "Serius"]],
   action: [["diam", "Berdiri"], ["jalan", "Berjalan"], ["tunjuk", "Menunjuk"], ["angkat_bahu", "Angkat bahu"], ["berpikir", "Berpikir"], ["rayakan", "Merayakan"], ["lambai", "Melambai"]],
   prop: [["tidak_ada", "Tanpa benda"], ["ponsel", "Ponsel"], ["kertas", "Kertas"], ["buku", "Buku"], ["grafik_naik", "Grafik naik"], ["grafik_turun", "Grafik turun"], ["koin", "Koin"], ["lampu", "Lampu ide"], ["tanya", "Tanda tanya"], ["seru", "Tanda seru"]],
@@ -20,6 +20,8 @@ export const VOCAB = {
 
 const ids = (k) => VOCAB[k].map((x) => x[0]);
 const pick = (k, v, dflt) => (ids(k).includes(String(v)) ? String(v) : dflt);
+// Gaya suara per adegan. Kosong = ikuti gaya umum di panel suara. Id sama dengan GEMINI_STYLES di api/voice.js.
+export const VOICE_STYLES = [["", "Ikuti gaya umum"], ["netral", "Netral"], ["ceria", "Ceria"], ["tenang", "Tenang"], ["serius", "Serius"], ["semangat", "Semangat"], ["berbisik", "Berbisik"], ["dongeng", "Dongeng"], ["berita", "Berita"], ["ekspresif", "Ekspresif"]];
 export const wordCount = (s) => String(s || "").trim().split(/\s+/).filter(Boolean).length;
 const clamp = (n, a, b) => Math.min(b, Math.max(a, n));
 const norm = (w) => String(w).toLowerCase().replace(/[^\p{L}\p{N}%]/gu, "");
@@ -37,7 +39,8 @@ export function sanitizeScene(raw = {}, i = 0) {
     caption: String(raw.caption ?? "").replace(/\s+/g, " ").trim().slice(0, 300),
     highlight: hl.map((w) => String(w).trim()).filter(Boolean).slice(0, 4),
     title: String(raw.title ?? "").replace(/\s+/g, " ").trim().slice(0, 60),
-    bg: pick("bg", raw.bg, "abstrak"),
+    bg: pick("bg", raw.bg, "3d"),
+    voiceStyle: VOICE_STYLES.some(([id]) => id && id === raw.voiceStyle) ? raw.voiceStyle : "",
     emotion: pick("emotion", raw.emotion, "netral"),
     action: pick("action", raw.action, "diam"),
     prop: pick("prop", raw.prop, "tidak_ada"),
@@ -64,12 +67,13 @@ const RULES = [
   { re: /\b(ponsel|hp|media sosial|scroll|aplikasi|internet|konten|tiktok|instagram|layar)\b/i, prop: "ponsel", bg: "kamar" },
   { re: /\b(malam|sedih|sepi|sendiri|lelah|capek|hujan|cemas|takut|khawatir|stres)\b/i, bg: "kamar", emotion: "sedih", effect: "hujan" },
   { re: /\b(kerja|kantor|bisnis|karier|atasan|rapat|perusahaan|usaha)\b/i, bg: "kantor" },
+  { re: /\b(alam|desa|kebun|gunung|sungai|hutan|tani|petani|pantai|laut)\b/i, bg: "3d" },
   { re: /\b(kota|jakarta|negara|dunia|global|penduduk|warga)\b/i, bg: "kota", effect: "bintang" },
   { re: /\b(perjalanan|berjalan|langkah|jalan|mulai|maju)\b/i, bg: "jalan", action: "jalan" },
   { re: /\b(hebat|berhasil|menang|juara|bahagia|senang|seru)\b/i, emotion: "senang", action: "rayakan" },
   { re: /\b(ternyata|mengejutkan|tidak disangka|ajaib|rahasia|mengejutkan)\b/i, prop: "seru", emotion: "kaget" },
 ];
-const BG_CYCLE = ["kantor", "kota", "abstrak", "kamar", "jalan", "kelas"];
+const BG_CYCLE = ["3d"]; // latar 3D jadi default untuk adegan tanpa kata kunci
 const ACT_CYCLE = ["tunjuk", "diam", "angkat_bahu", "diam", "berpikir", "tunjuk"];
 const CAM_CYCLE = ["zoom_masuk", "geser", "zoom_keluar", "diam"];
 
@@ -218,6 +222,31 @@ export function captionChunks(text, highlight = [], maxWords = 5) {
   return chunks.map((c) => ({ text: c.join(" "), words: c.map((w) => ({ w, hl: hl.has(norm(w)) })) }));
 }
 
+// Waktu tiap kata dalam satu adegan (detik lokal). Dipakai untuk caption kata per kata.
+// Kalau ada waktu dari suara dan jumlahnya cocok, pakai itu. Kalau tidak, bagi sebanding dengan panjang kata.
+export function wordSchedule(sc) {
+  const words = String(sc.caption || sc.narration || "").split(/\s+/).filter(Boolean);
+  const n = words.length;
+  if (!n) return [];
+  const dur = Math.max(0.3, Number(sc.dur) || 0.3);
+  const wt = sc.wt && sc.wt.length && sc.start !== undefined ? sc.wt : null;
+  const times = [];
+  if (wt) {
+    for (let k = 0; k < n; k++) {
+      const j = Math.min(wt.length - 1, Math.round((k * wt.length) / n));
+      times.push(clamp(wt[j] - sc.start, 0, dur));
+    }
+  } else {
+    const total = words.reduce((s, w) => s + w.length + 1, 0) || 1;
+    let t = 0;
+    for (const w of words) {
+      times.push(t);
+      t += ((w.length + 1) / total) * dur;
+    }
+  }
+  return words.map((w, k) => ({ w, start: times[k], end: k + 1 < n ? times[k + 1] : dur }));
+}
+
 // Waktu tiap potongan dalam satu adegan, sebanding dengan jumlah huruf. Mengembalikan [{start,end,...chunk}] (detik lokal).
 export function chunkTimes(scene, dur) {
   const text = scene.caption || scene.narration;
@@ -274,6 +303,21 @@ export function buildSrt(tl) {
     for (const c of chunkTimes(sc, sc.dur)) {
       i += 1;
       out.push(`${i}\n${srtTime(sc.start + c.start)} --> ${srtTime(sc.start + c.end)}\n${c.text}\n`);
+    }
+  }
+  return out.join("\n");
+}
+
+// SRT kata per kata: satu cue untuk tiap kata, mengikuti jadwal yang sama dengan caption kata.
+export function buildSrtWords(tl) {
+  let i = 0;
+  const out = [];
+  for (const sc of tl.scenes) {
+    for (const w of wordSchedule(sc)) {
+      i += 1;
+      const a = sc.start + w.start;
+      const b = Math.max(a + 0.05, sc.start + w.end);
+      out.push(`${i}\n${srtTime(a)} --> ${srtTime(b)}\n${w.w}\n`);
     }
   }
   return out.join("\n");
@@ -369,6 +413,38 @@ export function wordTimes(an, narrations) {
 }
 
 // Gabungan: titik potong adegan dan waktu kata. Dipakai timeline, subtitel, dan ekspor.
+// Membagi daftar waktu kata (satu angka per kata, berurutan) menurut jumlah kata tiap adegan.
+// Mengembalikan null kalau jumlahnya tidak cocok, ada adegan kosong, atau urutannya tidak naik.
+export function splitWordTimes(flat, narrations) {
+  if (!Array.isArray(flat) || !Array.isArray(narrations) || !narrations.length) return null;
+  const counts = narrations.map(wordCount);
+  const total = counts.reduce((a, b) => a + b, 0);
+  if (flat.length !== total || counts.some((c) => c === 0)) return null;
+  let prev = -Infinity;
+  for (const t of flat) {
+    if (!Number.isFinite(t) || t < prev - 1e-6) return null;
+    prev = t;
+  }
+  const out = [];
+  let k = 0;
+  for (const c of counts) {
+    out.push(flat.slice(k, k + c));
+    k += c;
+  }
+  return out;
+}
+
+// Waktu adegan dan kata. Kalau ada waktu kata dari AI yang valid, itu dipakai; kalau tidak, pakai analisis sinyal suara.
+export function timingFor(an, narrations, aiWords = null, snapSec = 0.6) {
+  const ai = splitWordTimes(aiWords, narrations);
+  if (ai) {
+    const cuts = ai.map((w) => Math.max(0, w[0] - 0.15));
+    cuts[0] = 0;
+    return { cuts, wt: ai };
+  }
+  return sceneTiming(an, narrations, snapSec);
+}
+
 export function sceneTiming(an, narrations, snapSec = 0.6) {
   const cuts = sceneCuts(an, narrations, snapSec);
   if (!cuts) return null;

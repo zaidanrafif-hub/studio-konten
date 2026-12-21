@@ -6,7 +6,7 @@ const SCRIPT = "Kamu mungkin tak pernah memegang dolar. Tapi dolar ikut menentuk
 
 test("nilai di luar daftar diganti bawaan", () => {
   const s = sanitizeScene({ narration: "Halo dunia", bg: "pantai", emotion: "marah", action: "terbang" }, 0);
-  assert.equal(s.bg, "abstrak");
+  assert.equal(s.bg, "3d");
   assert.equal(s.emotion, "netral");
   assert.equal(s.action, "diam");
   assert.equal(s.prop, "tidak_ada");
