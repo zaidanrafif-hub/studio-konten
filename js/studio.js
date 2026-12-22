@@ -411,12 +411,12 @@ async function saveVideoTo() {
   const A = S.anim;
   const r = A.result;
   const sel = ctx.view.querySelector("[data-save-target]");
-  const targetId = sel?.value || "";
+  const stageId = sel?.value || "";
   if (!r?.blob) return ctx.toast("Ekspor video dulu.", "error");
-  if (!targetId) return ctx.toast("Pilih proyek tujuan dulu.", "error");
   if (!ctx.store.canUpload) return ctx.toast("Simpan online butuh Supabase. Gunakan Unduh.", "error");
-  const target = ctx.byId(targetId);
-  if (!target) return ctx.toast("Proyek tujuan tidak ditemukan.", "error");
+  // Video disimpan ke proyek yang sedang dikerjakan, lalu proyek dipindahkan ke tahap yang dipilih.
+  const target = item();
+  if (!target) return ctx.toast("Proyek tidak ditemukan.", "error");
   if (r.blob.size > MAX_FILE_MB * 1024 * 1024) {
     S.notes.animate = `Video ${formatBytes(r.blob.size)} melebihi batas ${MAX_FILE_MB} MB, jadi tidak bisa disimpan online. Unduh file-nya.`;
     return repaint();
@@ -430,10 +430,12 @@ async function saveVideoTo() {
     const row = await ctx.store.update(target.id, {
       files: [...(target.files || []), meta],
       pipeline: { ...(target.pipeline || {}), render },
+      status: stageId || target.status,
     });
     ctx.mergeItem(row);
     A.result = { ...r, saved: true, savedTo: target.title };
-    S.notes.animate = `Tersimpan ke proyek "${target.title}".`;
+    const tahap = STAGES.find((x) => x.id === (stageId || target.status))?.label || "";
+    S.notes.animate = `Tersimpan ke proyek "${target.title}"${tahap ? `, tahap ${tahap}` : ""}.`;
     ctx.toast("Video tersimpan ke proyek.");
   } catch (err) {
     S.notes.animate = `Gagal menyimpan ke proyek: ${ctx.errMsg(err)} Unduh file-nya.`;
@@ -863,14 +865,14 @@ function panelAnimate(it) {
        <p class="st-note">"Simpan video…" memberi pilihan folder dan nama file (Chrome dan Edge di komputer). Browser lain memakai unduhan biasa.</p>
        ${r.saved ? `<p class="st-note">Tersimpan online di proyek: <b>${esc(r.savedTo || "")}</b>.</p>` : ""}
        <div class="save-to">
-         <label class="field"><span>Simpan video ke proyek</span>
+         <label class="field"><span>Pindahkan proyek ke tahap</span>
            <select data-save-target>
-             <option value="">Jangan simpan (hanya unduh)</option>
-             ${(ctx.state.items || []).map((x) => `<option value="${esc(x.id)}">${esc(x.title || "Tanpa judul")} (${esc(x.status || "")})</option>`).join("")}
+             <option value="">Tetap di tahap sekarang (${esc(STAGES[stageIndex(it.status)]?.label || "")})</option>
+             ${STAGES.map((x) => `<option value="${x.id}"${x.id === it.status ? " selected" : ""}>${esc(x.label)}</option>`).join("")}
            </select>
          </label>
-         <button type="button" class="btn sm" data-st="anim-save-to"${A.saving ? " disabled" : ""}>${A.saving ? "Menyimpan…" : "Simpan ke proyek ini"}</button>
-         <p class="st-note">Ekspor tidak otomatis tersimpan. Pilih proyek tujuan lalu klik simpan. Penyimpanan berjalan di belakang, jadi kamu tetap bisa lanjut bekerja.</p>
+         <button type="button" class="btn sm" data-st="anim-save-to"${A.saving ? " disabled" : ""}>${A.saving ? "Menyimpan…" : "Simpan video ke proyek ini"}</button>
+         <p class="st-note">Ekspor tidak otomatis tersimpan. Pilih tahap tujuan, lalu klik simpan. Video disimpan ke proyek ini dan proyek dipindahkan ke tahap itu. Penyimpanan berjalan di belakang, jadi kamu tetap bisa lanjut bekerja.</p>
        </div>
        ${r.hidden ? `<p class="st-note">Tab sempat disembunyikan saat merekam, jadi video bisa tersendat. Periksa hasilnya; kalau patah-patah, ekspor ulang dan biarkan tab terbuka.</p>` : ""}`
     : saved
